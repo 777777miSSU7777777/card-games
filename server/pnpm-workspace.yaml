@@ -6,6 +6,11 @@ minimumReleaseAgeExclude:
   - '@vitest/mocker@5.1.2'
   - '@vitest/spy@5.1.2'
   - vitest@5.1.2
+  - '@nestjs/testing@12.6.2'
 
 allowBuilds:
+  argon2: true
+  cpu-features: false
   esbuild: true
+  protobufjs: false
+  ssh2: false

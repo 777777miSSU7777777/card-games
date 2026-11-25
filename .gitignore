@@ -13,6 +13,10 @@ coverage/
 .env.*
 !.env.example
 
+# Local JWT keys
+server/keys/
+*.pem
+
 # Editor, OS and logs
 .expo/
 .DS_Store

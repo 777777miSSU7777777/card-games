@@ -6,11 +6,11 @@
 ## Статус
 
 Инициализированы три самостоятельных проекта `server`, `web`, `mobile` — первый шаг P0
-по [`docs/04-plan.md`](./docs/04-plan.md). На сервере поднят каркас NestJS + Fastify:
-конфиг из env, JSON-логи, `GET /health`, единый формат ошибок `application/problem+json`
-и первые тесты на Vitest. Схема БД v0 и миграции Drizzle готовы, но процесс к БД пока не
-подключён. Запускаемых web и mobile, Docker Compose и CI пока нет — это следующие шаги
-спринта 1.
+по [`docs/04-plan.md`](./docs/04-plan.md). На сервере: NestJS + Fastify, конфиг из env через
+Zod, JSON-логи, `GET /health`, единый формат ошибок `application/problem+json`; схема БД v0
+с миграциями Drizzle и аутентификация по инвайтам (Argon2id, JWT ES256 в `httpOnly` cookie):
+регистрация, вход, выход, `GET /me`, создание инвайтов админом. Запускаемых web и mobile,
+Docker Compose, CI и WebSocket пока нет — это следующие шаги спринта 1.
 
 ## Требования
 
@@ -52,12 +52,31 @@ pnpm typecheck
 
 ```bash
 cd server
-cp .env.example .env   # один раз; проверьте DATABASE_URL
+cp .env.example .env   # один раз; проверьте DATABASE_URL и пути к ключам
 pnpm db:generate       # после правки src/infra/db/schema.ts
 pnpm db:migrate        # применить миграции из drizzle/
 ```
 
-`.env` пока читает только `drizzle-kit`; подключение БД к процессу сервера — следующий шаг.
+`.env` читают и сервер (`pnpm start`), и `drizzle-kit`. Для JWT нужна пара ES256-ключей
+(инструкция также в `.env.example`):
+
+```bash
+cd server
+mkdir -p keys
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out keys/jwt-private.pem
+openssl pkey -in keys/jwt-private.pem -pubout -out keys/jwt-public.pem
+```
+
+Первый админ создаётся идемпотентным seed-скриптом (нужен собранный `dist/`):
+
+```bash
+cd server
+pnpm build
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='change-me-123' pnpm db:seed:admin
+```
+
+Дальше админ входит (`POST /api/v1/auth/login`) и создаёт инвайты
+(`POST /api/v1/admin/invites`), игрок регистрируется (`POST /api/v1/auth/register`).
 
 Установить зависимости сразу во всех проектах:
 
