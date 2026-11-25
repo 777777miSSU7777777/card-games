@@ -9,8 +9,9 @@
 по [`docs/04-plan.md`](./docs/04-plan.md). На сервере: NestJS + Fastify, конфиг из env через
 Zod, JSON-логи, `GET /health`, единый формат ошибок `application/problem+json`; схема БД v0
 с миграциями Drizzle и аутентификация по инвайтам (Argon2id, JWT ES256 в `httpOnly` cookie):
-регистрация, вход, выход, `GET /me`, создание инвайтов админом. Запускаемых web и mobile,
-Docker Compose, CI и WebSocket пока нет — это следующие шаги спринта 1.
+регистрация, вход, выход, `GET /me`, создание инвайтов админом. Стенд `app + PostgreSQL`
+поднимается через Docker Compose. Запускаемых web и mobile и WebSocket пока нет — это
+следующие шаги спринта 1.
 
 ## Требования
 
@@ -77,6 +78,27 @@ ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='change-me-123' pnpm db:seed:admin
 
 Дальше админ входит (`POST /api/v1/auth/login`) и создаёт инвайты
 (`POST /api/v1/admin/invites`), игрок регистрируется (`POST /api/v1/auth/register`).
+
+## Стенд в Docker
+
+PostgreSQL 18 и сервер поднимаются одной командой. Нужны JWT-ключи (см. выше) и `infra/.env`:
+
+```bash
+cp infra/.env.example infra/.env   # вписать POSTGRES_PASSWORD
+cd infra
+docker compose up -d --build
+curl http://localhost:8080/health
+```
+
+Миграции применяются при старте контейнера `app`. Первый админ создаётся внутри контейнера:
+
+```bash
+docker compose exec -e ADMIN_EMAIL=admin@example.com -e ADMIN_PASSWORD='change-me-123' \
+  app node dist/infra/db/seed-admin.js
+```
+
+Логи — `docker compose logs -f app`; остановка — `docker compose down` (`-v` удалит том БД).
+`postgres` наружу не публикуется, порт приложения — `${APP_PORT:-8080}`.
 
 Установить зависимости сразу во всех проектах:
 
