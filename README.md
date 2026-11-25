@@ -100,6 +100,29 @@ docker compose exec -e ADMIN_EMAIL=admin@example.com -e ADMIN_PASSWORD='change-m
 Логи — `docker compose logs -f app`; остановка — `docker compose down` (`-v` удалит том БД).
 `postgres` наружу не публикуется, порт приложения — `${APP_PORT:-8080}`.
 
+## Разработка с локальным watch
+
+Для правок кода образ пересобирать не нужно: PostgreSQL живёт в Docker, сервер запускается
+локально с hot-reload.
+
+```bash
+cp infra/.env.example infra/.env   # один раз, сюда же POSTGRES_PASSWORD
+cd infra
+docker compose -f docker-compose.dev.yml up -d postgres
+
+cd ../server
+cp .env.example .env               # DATABASE_URL должен совпадать с infra/.env
+pnpm db:migrate
+pnpm start:dev
+```
+
+`pnpm start:dev` пересобирает `dist/` и перезапускает процесс при изменениях в `src/`.
+При изменении схемы — `pnpm db:generate`, затем `pnpm db:migrate`. Остановить БД:
+`docker compose -f docker-compose.dev.yml down` (`-v` удалит dev-том).
+
+По умолчанию postgres публикуется на порту 55432 (меняется через `POSTGRES_PORT` в
+`infra/.env`); `DATABASE_URL` в `server/.env` должен указывать на тот же порт.
+
 Установить зависимости сразу во всех проектах:
 
 ```bash
