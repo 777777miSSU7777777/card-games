@@ -5,15 +5,17 @@
 
 ## Статус
 
-Инициализирован каркас — первый шаг P0 по [`docs/04-plan.md`](./docs/04-plan.md): три
-самостоятельных проекта `server`, `web`, `mobile`, у каждого свой `package.json`,
-`tsconfig.json`, `node_modules` и lockfile. В проектах настроены Biome и TypeScript;
-запускаемых приложений, тестов, БД, Docker Compose и CI пока нет — это следующий шаг спринта 1.
+Инициализированы три самостоятельных проекта `server`, `web`, `mobile` — первый шаг P0
+по [`docs/04-plan.md`](./docs/04-plan.md). На сервере поднят каркас NestJS + Fastify:
+конфиг из env, JSON-логи, `GET /health`, единый формат ошибок `application/problem+json`
+и первые тесты на Vitest. Запускаемых web и mobile, БД, Docker Compose и CI пока нет —
+это следующие шаги спринта 1.
 
 ## Требования
 
-- Node.js 26 LTS — версия зафиксирована в `.nvmrc`;
-- pnpm 12 через Corepack.
+- Node.js 26 LTS — версия зафиксирована в `.nvmrc` (`nvm install 26`);
+- pnpm 12 — ставится глобально: `npm install -g pnpm@12.23.0` (в Node 26 Corepack больше
+  не поставляется).
 
 ## Структура
 
@@ -35,11 +37,15 @@ docs/            источник истины по продукту и архи
 
 ```bash
 cd server            # или web, mobile
-corepack enable
 pnpm install
 pnpm lint
 pnpm typecheck
 ```
+
+Сервер дополнительно: `pnpm test`, `pnpm build`, `pnpm start` и `pnpm start:dev` —
+последний запускает watch-режим: `tsc-watch` пересобирает `dist/` при изменениях и
+перезапускает процесс. Приложение слушает порт 8080 по умолчанию (переопределяется через
+`PORT`). `GET /health` доступен без версии API, остальные маршруты — под `/api/v1`.
 
 Установить зависимости сразу во всех проектах:
 
@@ -49,7 +55,7 @@ for project in server web mobile; do
 done
 ```
 
-Тестов и сборки пока нет: они появятся вместе с каркасами NestJS, Vite и Expo.
+Web и mobile пока без тестов и сборки: они появятся вместе с каркасами Vite и Expo.
 
 ## Правила работы
 
