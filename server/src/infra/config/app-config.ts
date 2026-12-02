@@ -9,6 +9,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
   LOG_LEVEL: logLevelSchema.default('info'),
   DATABASE_URL: z.string().min(1),
+  REDIS_URL: z.string().min(1),
 });
 
 export type LogLevel = z.infer<typeof logLevelSchema>;
@@ -19,6 +20,7 @@ export interface AppConfig {
   readonly port: number;
   readonly logLevel: LogLevel;
   readonly databaseUrl: string;
+  readonly redisUrl: string;
 }
 
 export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
@@ -35,5 +37,6 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     port: result.data.PORT,
     logLevel: result.data.LOG_LEVEL,
     databaseUrl: result.data.DATABASE_URL,
+    redisUrl: result.data.REDIS_URL,
   };
 }
