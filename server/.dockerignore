@@ -1,9 +1,0 @@
-node_modules
-dist
-coverage
-.pnpm-store
-.env
-.env.*
-keys
-*.pem
-*.log
