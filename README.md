@@ -15,6 +15,7 @@ server/   NestJS + Fastify, PostgreSQL (pg + Drizzle), Redis (ioredis), GET /hea
 web/      React + Vite + Redux Toolkit + Mantine
 mobile/   React Native (Expo) + TypeScript
 infra/    docker-compose.yml: PostgreSQL 18 + Redis 8
+docs/     инструкции (локальный запуск)
 ```
 
 У каждого проекта свой `package.json`, lockfile и `node_modules`; общего workspace нет.
@@ -29,9 +30,9 @@ infra/    docker-compose.yml: PostgreSQL 18 + Redis 8
 ## Быстрый старт
 
 ```bash
-# PostgreSQL и Redis
+# PostgreSQL и Redis одной командой
 cp infra/.env.example infra/.env
-docker compose -f infra/docker-compose.yml up -d
+pnpm infra:up
 
 # Сервер (порт 8080)
 cd server
@@ -53,6 +54,8 @@ pnpm start
 `GET http://localhost:8080/health` возвращает `{"status":"ok","database":"up","redis":"up"}`.
 `DATABASE_URL` и `REDIS_URL` в `server/.env` должны совпадать с портами из `infra/.env`.
 
+Подробная инструкция по запуску всех частей — [`docs/run.md`](./docs/run.md).
+
 ## Команды
 
 Внутри каждого проекта: `pnpm lint`, `pnpm typecheck`, `pnpm format`.
@@ -63,8 +66,11 @@ pnpm start
 
 Порты: server 8080, web 5173, PostgreSQL 55432, Redis 56379.
 
-Остановить инфраструктуру: `docker compose -f infra/docker-compose.yml down`
-(`-v` удалит том PostgreSQL; Redis без персистентности).
+Инфраструктура (из корня): `pnpm infra:up`, `pnpm infra:ps`, `pnpm infra:logs`,
+`pnpm infra:down`.
+
+Остановить инфраструктуру: `pnpm infra:down` (данные PostgreSQL в томе сохраняются;
+`docker compose -f infra/docker-compose.yml down -v` удалит том; Redis без персистентности).
 
 ## Правила работы
 
