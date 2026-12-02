@@ -15,6 +15,22 @@ export function messageKeyForError(error: unknown): MessageKey {
   switch (error.code) {
     case 'ERR_INVALID_RECOVERY_CODE':
       return 'error.invalidRecoveryCode';
+    case 'ERR_UNAUTHORIZED':
+      return 'error.unauthorized';
+    case 'ERR_INVALID_INVITE_CODE':
+      return 'error.invalidInviteCode';
+    case 'ERR_ALREADY_MEMBER':
+      return 'error.alreadyMember';
+    case 'ERR_ROOM_FORBIDDEN':
+      return 'error.roomForbidden';
+    case 'ERR_OWNER_CANNOT_LEAVE':
+      return 'error.ownerCannotLeave';
+    case 'ERR_CANNOT_KICK_OWNER':
+      return 'error.cannotKickOwner';
+    case 'ERR_MEMBER_NOT_FOUND':
+      return 'error.memberNotFound';
+    case 'ERR_ROOM_NOT_FOUND':
+      return 'error.roomNotFound';
     case 'ERR_VALIDATION':
       return 'error.validation';
     case ERR_NETWORK:
@@ -22,7 +38,7 @@ export function messageKeyForError(error: unknown): MessageKey {
   }
 
   if (error.status === 401) {
-    return 'error.invalidRecoveryCode';
+    return 'error.unauthorized';
   }
   if (error.status === 400) {
     return 'error.validation';

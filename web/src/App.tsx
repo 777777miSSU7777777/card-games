@@ -5,16 +5,18 @@ import { EntryScreen } from './auth/EntryScreen.js';
 import { HomeScreen } from './auth/HomeScreen.js';
 import { RecoveryCodePanel } from './auth/RecoveryCodePanel.js';
 import { useTranslation } from './i18n/use-translation.js';
+import { RoomScreen } from './rooms/RoomScreen.js';
 import { useAppDispatch, useAppSelector } from './store.js';
 
 /**
  * Root screen switcher: restores the session once on mount, then renders the loader, the
- * one-time recovery code, the home screen, or the entry screen for the current auth state.
+ * one-time recovery code, the selected room, the home screen, or the entry screen.
  */
 export function App() {
   const dispatch = useAppDispatch();
   const status = useAppSelector((state) => state.auth.status);
   const recoveryCode = useAppSelector((state) => state.auth.recoveryCode);
+  const selectedRoom = useAppSelector((state) => state.rooms.selectedRoom);
   const { locale, t } = useTranslation();
   const bootstrapStarted = useRef(false);
 
@@ -41,6 +43,8 @@ export function App() {
     );
   } else if (status === 'authenticated' && recoveryCode !== null) {
     content = <RecoveryCodePanel recoveryCode={recoveryCode} />;
+  } else if (status === 'authenticated' && selectedRoom !== null) {
+    content = <RoomScreen />;
   } else if (status === 'authenticated') {
     content = <HomeScreen />;
   } else {

@@ -1,10 +1,11 @@
-import { Button, Group, Paper, Stack, Text, Title } from '@mantine/core';
+import { Button, Divider, Group, Paper, Stack, Text, Title } from '@mantine/core';
 import { LanguageSwitcher } from '../i18n/language-switcher.js';
 import { useTranslation } from '../i18n/use-translation.js';
+import { RoomsPanel } from '../rooms/RoomsPanel.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
 import { logout } from './auth-slice.js';
 
-/** Authenticated screen: greets the user and signs out locally even if the request fails. */
+/** Authenticated screen: greets the user, shows their rooms, and signs out locally. */
 export function HomeScreen() {
   const dispatch = useAppDispatch();
   const { t } = useTranslation();
@@ -32,6 +33,12 @@ export function HomeScreen() {
 
         <Text size="lg">{t('home.greeting', { name: user.name })}</Text>
         <Text c="dimmed">{t('home.description')}</Text>
+
+        <Divider />
+
+        <RoomsPanel />
+
+        <Divider />
 
         <Group>
           <Button

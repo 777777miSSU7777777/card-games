@@ -46,7 +46,7 @@ export class ApiError extends Error {
 }
 
 export interface ApiRequestOptions {
-  readonly method?: 'GET' | 'POST';
+  readonly method?: 'GET' | 'POST' | 'DELETE';
   readonly body?: unknown;
   readonly token?: string;
 }

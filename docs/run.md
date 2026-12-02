@@ -40,7 +40,7 @@ Redis без персистентности — данные теряются п
 cd server
 cp .env.example .env      # один раз, при необходимости поправьте порты
 npm install
-npm run db:migrate        # создать users и sessions (один раз после запуска БД)
+npm run db:migrate        # создать users, sessions и таблицы комнат (один раз после запуска БД)
 npm run dev
 ```
 
@@ -55,8 +55,8 @@ npm run dev
 - другие команды: `npm run typecheck`, `npm run lint`, `npm run db:generate`.
 
 Сервер не поднимется без `DATABASE_URL` и `REDIS_URL` — конфиг валидируется при старте.
-Если таблиц нет, API ответит ошибкой БД (`relation "users" does not exist`) — примените
-`npm run db:migrate`.
+Если таблиц нет (`relation "users" does not exist` или `relation "rooms" does not exist`),
+API ответит ошибкой БД — примените `npm run db:migrate`.
 
 ### Миграции
 
@@ -64,6 +64,10 @@ npm run dev
   `server/src/infra/db/schema.ts`; если схема не менялась, выводится «No schema changes»;
 - `npm run db:migrate` — применить миграции; файлы в `server/drizzle/` считаются
   forward-only и вручную не редактируются;
+- миграция `0001_robust_echo.sql` добавляет комнаты: перечисления `game_type`
+  (`blackjack`, `durak`, `texas_holdem`) и `room_role` (`owner`, `invited`), таблицы `rooms`
+  и `room_members` (составной первичный ключ, `ON DELETE CASCADE`, уникальный `invite_code`,
+  индекс по `user_id`);
 - в БД хранятся только sha256-хэши восстановительного кода (`users.recovery_code_hash`) и
   токена сессии (`sessions.token_hash`), сырых значений там нет.
 
@@ -147,7 +151,92 @@ curl -s -X POST "$BASE/auth/register" -H 'content-type: application/json' \
   -d '{"name":"   "}'; echo                                # 400 ERR_VALIDATION
 ```
 
-## 6. i18n и переключение языка
+## 6. Проверка комнат через curl
+
+Сервер должен быть запущен, `/health` — 200. Нужны два пользователя: **A** — владелец
+комнаты, **B** — приглашённый. Сценарий печатает токены и invite-код: не копируйте их в
+issues, чаты и публичные логи, а временные файлы `/tmp/cg-room-*.json` удалите после
+проверки (`rm -f /tmp/cg-*`).
+
+```bash
+BASE=http://localhost:8080/api/v1
+J='content-type: application/json'
+
+# 0. Два пользователя: A станет владельцем, B — приглашённым
+curl -s -X POST "$BASE/auth/register" -H "$J" -d '{"name":"Владелец A"}' > /tmp/cg-room-a.json
+curl -s -X POST "$BASE/auth/register" -H "$J" -d '{"name":"Гость B"}'    > /tmp/cg-room-b.json
+A=$(node -e 'process.stdout.write(require("/tmp/cg-room-a.json").sessionToken)')
+B=$(node -e 'process.stdout.write(require("/tmp/cg-room-b.json").sessionToken)')
+A_ID=$(node -e 'process.stdout.write(require("/tmp/cg-room-a.json").user.id)')
+B_ID=$(node -e 'process.stdout.write(require("/tmp/cg-room-b.json").user.id)')
+
+# 1. A создаёт комнату: 201, роль owner, inviteCode формата XXXX-XXXX, в members только A
+curl -s -X POST "$BASE/rooms" -H "$J" -H "authorization: Bearer $A" \
+  -d '{"game":"blackjack"}' > /tmp/cg-room.json
+ROOM=$(node -e 'process.stdout.write(require("/tmp/cg-room.json").room.id)')
+CODE=$(node -e 'process.stdout.write(require("/tmp/cg-room.json").room.inviteCode)')
+node -e 'const r=require("/tmp/cg-room.json").room; console.log(r.role, r.members.length)'  # owner 1
+# 201 {"room":{"id":"...","game":"blackjack","inviteCode":"XXXX-XXXX","role":"owner",...}}
+
+# 2. Список A: комната есть, memberCount=1; B пока не видит чужих комнат
+curl -s "$BASE/rooms" -H "authorization: Bearer $A"; echo   # 200 memberCount=1, role=owner
+curl -s "$BASE/rooms" -H "authorization: Bearer $B"; echo   # 200 {"rooms":[]}
+
+# 3. B входит по испорченному коду: нижний регистр, пробелы и лишние дефисы
+MANGLED=$(node -e 'process.stdout.write("  "+process.argv[1].toLowerCase().replace("-"," - ")+"  ")' "$CODE")
+curl -s -X POST "$BASE/rooms/join" -H "$J" -H "authorization: Bearer $B" \
+  -d "{\"inviteCode\":\"$MANGLED\"}" > /tmp/cg-room-join.json
+node -e 'const r=require("/tmp/cg-room-join.json").room; console.log(r.role, r.inviteCode, r.members.length)'
+# invited null 2 — роль invited, inviteCode=null, в комнате два участника
+
+# 4. Ошибки: 404 на неизвестный код, 409 на повторный вход, 401 без токена, 400 на валидации
+curl -s -X POST "$BASE/rooms/join" -H "$J" -H "authorization: Bearer $B" \
+  -d '{"inviteCode":"0000-0000"}'; echo                    # 404 ERR_INVALID_INVITE_CODE
+curl -s -X POST "$BASE/rooms/join" -H "$J" -H "authorization: Bearer $B" \
+  -d "{\"inviteCode\":\"$CODE\"}"; echo                     # 409 ERR_ALREADY_MEMBER
+curl -s "$BASE/rooms/$ROOM"; echo                           # 401 ERR_UNAUTHORIZED
+curl -s -X POST "$BASE/rooms" -H "$J" -H "authorization: Bearer $A" \
+  -d '{"game":"chess"}'; echo                               # 400 ERR_VALIDATION
+curl -s "$BASE/rooms/not-a-uuid" -H "authorization: Bearer $A"; echo   # 400 ERR_VALIDATION
+
+# 5. Выход приглашённого: 204, комната исчезает из его списка, но код работает дальше
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$BASE/rooms/$ROOM/leave" \
+  -H "authorization: Bearer $B"                             # 204
+curl -s "$BASE/rooms/$ROOM" -H "authorization: Bearer $B"; echo        # 404 ERR_ROOM_NOT_FOUND
+curl -s "$BASE/rooms" -H "authorization: Bearer $B"; echo              # 200 {"rooms":[]}
+curl -s "$BASE/rooms" -H "authorization: Bearer $A"; echo              # 200 memberCount=1
+curl -s -X POST "$BASE/rooms/join" -H "$J" -H "authorization: Bearer $B" \
+  -d "{\"inviteCode\":\"$CODE\"}"; echo                    # 200 role=invited
+
+# 6. Исключение: A удаляет B (204), B теряет доступ
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "$BASE/rooms/$ROOM/members/$B_ID" \
+  -H "authorization: Bearer $A"                             # 204
+curl -s "$BASE/rooms/$ROOM" -H "authorization: Bearer $B"; echo        # 404 ERR_ROOM_NOT_FOUND
+curl -s -X DELETE "$BASE/rooms/$ROOM/members/$B_ID" -H "authorization: Bearer $A"; echo
+# 404 ERR_MEMBER_NOT_FOUND — B уже не участник
+curl -s -X DELETE "$BASE/rooms/$ROOM/members/$A_ID" -H "authorization: Bearer $A"; echo
+# 409 ERR_CANNOT_KICK_OWNER — владелец не может исключить себя
+
+# 7. Приглашённый не исключает и не удаляет; владелец не выходит из комнаты
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$BASE/rooms/join" -H "$J" \
+  -H "authorization: Bearer $B" -d "{\"inviteCode\":\"$CODE\"}"        # 200, B снова в комнате
+curl -s -X DELETE "$BASE/rooms/$ROOM/members/$A_ID" -H "authorization: Bearer $B"; echo
+# 403 ERR_ROOM_FORBIDDEN — исключать может только владелец
+curl -s -X POST "$BASE/rooms/$ROOM/leave" -H "authorization: Bearer $A"; echo
+# 409 ERR_OWNER_CANNOT_LEAVE — владелец удаляет комнату, а не выходит
+curl -s -X DELETE "$BASE/rooms/$ROOM" -H "authorization: Bearer $B"; echo
+# 403 ERR_ROOM_FORBIDDEN — удалять комнату может только владелец
+
+# 8. Владелец удаляет комнату: 204, дальше у всех 404
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "$BASE/rooms/$ROOM" \
+  -H "authorization: Bearer $A"                             # 204
+curl -s "$BASE/rooms/$ROOM" -H "authorization: Bearer $A"; echo        # 404 ERR_ROOM_NOT_FOUND
+curl -s "$BASE/rooms/$ROOM" -H "authorization: Bearer $B"; echo        # 404
+
+rm -f /tmp/cg-*   # токены и invite-коды из временных файлов больше не нужны
+```
+
+## 7. i18n и переключение языка
 
 - словари: `web/src/i18n/locales/ru.ts` (источник ключей, `as const`) и `en.ts`
   (`Record<MessageKey, string>`); в mobile — `mobile/src/i18n/locales/`;
@@ -160,11 +249,15 @@ curl -s -X POST "$BASE/auth/register" -H 'content-type: application/json' \
 - ошибки API локализуются по `code`/HTTP-статусу; технический английский `message` сервера
   пользователю не показывается.
 
-## 7. Проверки
+## 8. Проверки
 
 ```bash
-# server: типы, стиль, сборка и unit-тесты (Node 26)
-cd server && npm run typecheck && npm run lint && npm run build && npm test
+# Node 26 обязателен; если в PATH другая версия (например, через nvm) — добавьте нужную
+export PATH="$HOME/.nvm/versions/node/v26.13.1/bin:$PATH"
+node --version   # v26.x
+
+# server: типы, стиль, сборка, unit-тесты и проверка отсутствия дрейфа схемы
+cd server && npm run typecheck && npm run lint && npm run build && npm test && npm run db:generate
 
 # web: типы, стиль и production-сборка
 cd web && npm run typecheck && npm run lint && npm run build
@@ -173,8 +266,15 @@ cd web && npm run typecheck && npm run lint && npm run build
 cd mobile && npm run typecheck && npm run lint
 ```
 
+`npm run db:generate` в конце проверки server должен ответить «No schema changes» — значит,
+схема и миграции в `server/drizzle/` согласованы. Команды выше проверяют и комнаты: у
+server есть unit-тесты прав, invite-кодов и сериализации, web/mobile собираются с новыми
+экранами.
+
 Браузерные клики, визуальная проверка и переключение языка в реальном браузере/эмуляторе
-автоматизацией не покрыты — проверяются вручную против запущенного dev-сервера.
+автоматизацией не покрыты — проверяются вручную против запущенного dev-сервера. Экраны
+комнат (создание, вход по коду, исключение, выход, удаление) тоже проверяются вручную;
+автоматически подтверждаются только API-сценарий из раздела 6, typecheck и lint.
 
 ## Известные ограничения
 
@@ -182,7 +282,11 @@ cd mobile && npm run typecheck && npm run lint
 - CORS не настроен: web работает через Vite-прокси, mobile обращается к API напрямую;
 - мобильная сессия и выбранный язык не персистятся (нужны AsyncStorage/SecureStore);
 - нет клиентских автотестов UI и браузерного/эмуляторного e2e;
-- игровых экранов и логики нет;
+- комнаты с выбором игры есть, но игровых экранов стола и игровой логики нет — раздача,
+  ставки и правила не реализованы;
+- нет передачи владения комнатой и выхода владельца: владелец может только удалить комнату;
+- нет realtime-обновлений состава комнаты: исключённый или вышедший участник получает `404`
+  при следующем запросе, остальные видят изменения после перезапроса;
 - восстановительный код показывается один раз; без кода доступ не восстановить.
 
 ## Остановка
@@ -202,6 +306,12 @@ npm run infra:down
 | `service "postgres" is unhealthy` | смотрите `npm run infra:logs` |
 | `/health` вернул 503 | в теле ответа видно, что `down`; проверьте `npm run infra:ps` |
 | `relation "users" does not exist` | не применены миграции: `cd server && npm run db:migrate` |
+| `relation "rooms" does not exist` | не применена миграция комнат (`0001_robust_echo`): `cd server && npm run db:migrate` |
+| API отвечает `404 ERR_INVALID_INVITE_CODE` | invite-код не существует или искажён так, что не приводится к 8 символам Crockford Base32; регистр, пробелы и дефисы не важны, `O`→`0`, `I`/`L`→`1`; проверьте код целиком |
+| API отвечает `409 ERR_OWNER_CANNOT_LEAVE` | владелец не выходит из комнаты — он её удаляет: `DELETE /api/v1/rooms/:id` |
+| API отвечает `403 ERR_ROOM_FORBIDDEN` | действие доступно только владельцу комнаты: удаление комнаты и исключение участника |
+| API отвечает `409 ERR_ALREADY_MEMBER` | пользователь уже состоит в комнате; повторный вход по тому же коду не нужен |
+| invited не видит invite-код | так и задумано: `inviteCode: null` у всех, кроме владельца; код приходит в ответе на создание комнаты и в `GET /api/v1/rooms/:id` под токеном владельца |
 | `npm test` падает с `test at dist` / `MODULE_NOT_FOUND` | запущен Node 24; проект требует Node 26 (`node --version`) |
 | API отвечает `401 ERR_INVALID_RECOVERY_CODE` | код неверный или не существует; регистр, дефисы и пробелы не важны, `O`→`0`, `I`/`L`→`1` |
 | API отвечает `400 ERR_VALIDATION` | имя пустое или длиннее 32 символов; код пустой или длиннее 64 символов |

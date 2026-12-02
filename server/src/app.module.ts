@@ -5,9 +5,10 @@ import { DbModule } from './infra/db/db.module.js';
 import { HealthController } from './infra/health/health.controller.js';
 import { LoggerModule } from './infra/logger/logger.module.js';
 import { RedisModule } from './infra/redis/redis.module.js';
+import { RoomsModule } from './rooms/rooms.module.js';
 
 @Module({
-  imports: [ConfigModule, LoggerModule, DbModule, RedisModule, AuthModule],
+  imports: [ConfigModule, LoggerModule, DbModule, RedisModule, AuthModule, RoomsModule],
   controllers: [HealthController],
 })
 export class AppModule {}

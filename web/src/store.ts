@@ -2,11 +2,13 @@ import { configureStore } from '@reduxjs/toolkit';
 import { useDispatch, useSelector } from 'react-redux';
 import { authReducer } from './auth/auth-slice.js';
 import { i18nReducer } from './i18n/i18n-slice.js';
+import { roomsReducer } from './rooms/rooms-slice.js';
 
 export const store = configureStore({
   reducer: {
     auth: authReducer,
     i18n: i18nReducer,
+    rooms: roomsReducer,
   },
 });
 

@@ -8,6 +8,7 @@ import {
 } from './auth.schemas.js';
 import { AuthService } from './auth.service.js';
 import type { LoginResult, MeResult, RegisterResult } from './auth.types.js';
+import { extractBearerToken } from './bearer-token.js';
 
 @Controller('auth')
 export class AuthController {
@@ -37,23 +38,4 @@ export class AuthController {
   async logout(@Headers('authorization') authorization: string | undefined): Promise<void> {
     await this.authService.logout(extractBearerToken(authorization));
   }
-}
-
-/**
- * Extracts the token from `Authorization: Bearer <token>`.
- *
- * Returns `undefined` for any malformed header so the service can answer with the single
- * `ERR_UNAUTHORIZED` contract instead of leaking format details.
- */
-function extractBearerToken(authorization: string | undefined): string | undefined {
-  if (!authorization) {
-    return undefined;
-  }
-
-  const [scheme, token, ...rest] = authorization.trim().split(/\s+/);
-  if (rest.length > 0 || !token || scheme?.toLowerCase() !== 'bearer') {
-    return undefined;
-  }
-
-  return token;
 }

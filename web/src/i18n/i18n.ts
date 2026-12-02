@@ -89,6 +89,20 @@ export function translateError(locale: Locale, error: ErrorDescriptor): string {
       return translate(locale, 'errors.validation');
     case 'ERR_UNAUTHORIZED':
       return translate(locale, 'errors.unauthorized');
+    case 'ERR_ROOM_NOT_FOUND':
+      return translate(locale, 'errors.roomNotFound');
+    case 'ERR_INVALID_INVITE_CODE':
+      return translate(locale, 'errors.invalidInviteCode');
+    case 'ERR_ALREADY_MEMBER':
+      return translate(locale, 'errors.alreadyMember');
+    case 'ERR_ROOM_FORBIDDEN':
+      return translate(locale, 'errors.roomForbidden');
+    case 'ERR_OWNER_CANNOT_LEAVE':
+      return translate(locale, 'errors.ownerCannotLeave');
+    case 'ERR_CANNOT_KICK_OWNER':
+      return translate(locale, 'errors.cannotKickOwner');
+    case 'ERR_MEMBER_NOT_FOUND':
+      return translate(locale, 'errors.memberNotFound');
     default:
       break;
   }
