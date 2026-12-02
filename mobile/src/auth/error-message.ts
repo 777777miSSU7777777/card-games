@@ -1,0 +1,35 @@
+import { ApiError, ERR_NETWORK } from '../api/client';
+import type { MessageKey } from '../i18n/i18n';
+
+/**
+ * Maps an unknown thrown value to a localized message key.
+ *
+ * The API returns technical English messages; users only ever see the resources selected
+ * by the stable `code` (or, when a proxy drops the contract, by the HTTP status).
+ */
+export function messageKeyForError(error: unknown): MessageKey {
+  if (!(error instanceof ApiError)) {
+    return 'error.unexpected';
+  }
+
+  switch (error.code) {
+    case 'ERR_INVALID_RECOVERY_CODE':
+      return 'error.invalidRecoveryCode';
+    case 'ERR_VALIDATION':
+      return 'error.validation';
+    case ERR_NETWORK:
+      return 'error.network';
+  }
+
+  if (error.status === 401) {
+    return 'error.invalidRecoveryCode';
+  }
+  if (error.status === 400) {
+    return 'error.validation';
+  }
+  if (error.status >= 500) {
+    return 'error.server';
+  }
+
+  return 'error.unexpected';
+}

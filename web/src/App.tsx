@@ -1,12 +1,55 @@
-import { Container, Stack, Text, Title } from '@mantine/core';
+import { Container, Loader, Stack, Text } from '@mantine/core';
+import { type ReactNode, useEffect, useRef } from 'react';
+import { bootstrap } from './auth/auth-slice.js';
+import { EntryScreen } from './auth/EntryScreen.js';
+import { HomeScreen } from './auth/HomeScreen.js';
+import { RecoveryCodePanel } from './auth/RecoveryCodePanel.js';
+import { useTranslation } from './i18n/use-translation.js';
+import { useAppDispatch, useAppSelector } from './store.js';
 
+/**
+ * Root screen switcher: restores the session once on mount, then renders the loader, the
+ * one-time recovery code, the home screen, or the entry screen for the current auth state.
+ */
 export function App() {
+  const dispatch = useAppDispatch();
+  const status = useAppSelector((state) => state.auth.status);
+  const recoveryCode = useAppSelector((state) => state.auth.recoveryCode);
+  const { locale, t } = useTranslation();
+  const bootstrapStarted = useRef(false);
+
+  useEffect(() => {
+    if (bootstrapStarted.current) {
+      return;
+    }
+
+    bootstrapStarted.current = true;
+    void dispatch(bootstrap());
+  }, [dispatch]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  let content: ReactNode;
+  if (status === 'bootstrapping') {
+    content = (
+      <Stack align="center" gap="sm" py="xl">
+        <Loader />
+        <Text c="dimmed">{t('app.loading')}</Text>
+      </Stack>
+    );
+  } else if (status === 'authenticated' && recoveryCode !== null) {
+    content = <RecoveryCodePanel recoveryCode={recoveryCode} />;
+  } else if (status === 'authenticated') {
+    content = <HomeScreen />;
+  } else {
+    content = <EntryScreen />;
+  }
+
   return (
     <Container size="sm" py="xl">
-      <Stack gap="xs">
-        <Title order={1}>card-games</Title>
-        <Text c="dimmed">Каркас web: React + Redux Toolkit + Mantine.</Text>
-      </Stack>
+      {content}
     </Container>
   );
 }

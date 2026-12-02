@@ -2,10 +2,14 @@
 
 ## Требования
 
-- Node.js 26 LTS (npm входит в поставку);
+- Node.js 26 LTS (npm входит в поставку; во всех проектах `engines.node: ^26.0.0`).
+  `npm test` в `server/` запускает `node --test dist`, а на Node 24 и более старых версиях
+  каталог не принимается как аргумент — команда падает, хотя код исправен. Проверяйте
+  `node --version`.
 - Docker Desktop для PostgreSQL и Redis.
 
-Команды выполняются из корня репозитория, если не указано иное.
+Команды выполняются из корня репозитория, если не указано иное. Локальные `.env` создаются
+из `.env.example`, не коммитятся и не являются частью поставки.
 
 ## 1. База и Redis
 
@@ -36,18 +40,32 @@ Redis без персистентности — данные теряются п
 cd server
 cp .env.example .env      # один раз, при необходимости поправьте порты
 npm install
+npm run db:migrate        # создать users и sessions (один раз после запуска БД)
 npm run dev
 ```
 
+- `npm run db:migrate` применяет миграции из `server/drizzle/`; повторный запуск безопасен,
+  уже применённые миграции пропускаются. Не удаляйте том PostgreSQL, если данные нужны;
 - `npm run dev` — watch-режим: пересборка `dist/` и перезапуск при изменениях;
 - `npm run build && npm run start` — сборка и запуск без watch;
 - проверка: `GET http://localhost:8080/health` → `{"status":"ok","database":"up","redis":"up"}`;
-- если что-то недоступно, `/health` вернёт 503 с пометкой `database`/`redis: down`;
+  если что-то недоступно, `/health` вернёт 503 с пометкой `database`/`redis: down`;
 - `DATABASE_URL` и `REDIS_URL` в `server/.env` должны смотреть на порты из `infra/.env`;
-- другие команды: `npm run lint`, `npm run typecheck`, `npm run db:generate`,
-  `npm run db:migrate`.
+- `npm test` собирает `dist/` и запускает unit-тесты `node --test` (Node 26, БД не нужна);
+- другие команды: `npm run typecheck`, `npm run lint`, `npm run db:generate`.
 
 Сервер не поднимется без `DATABASE_URL` и `REDIS_URL` — конфиг валидируется при старте.
+Если таблиц нет, API ответит ошибкой БД (`relation "users" does not exist`) — примените
+`npm run db:migrate`.
+
+### Миграции
+
+- `npm run db:generate` — сгенерировать новую миграцию после изменения
+  `server/src/infra/db/schema.ts`; если схема не менялась, выводится «No schema changes»;
+- `npm run db:migrate` — применить миграции; файлы в `server/drizzle/` считаются
+  forward-only и вручную не редактируются;
+- в БД хранятся только sha256-хэши восстановительного кода (`users.recovery_code_hash`) и
+  токена сессии (`sessions.token_hash`), сырых значений там нет.
 
 ## 3. Web
 
@@ -58,17 +76,114 @@ npm run dev     # http://localhost:5173
 npm run build   # typecheck + сборка в dist/
 ```
 
+- `server.proxy` и `preview.proxy` в `web/vite.config.ts` направляют `/api` на
+  `http://localhost:8080` (`changeOrigin: true`), поэтому в dev и preview CORS не нужен;
+- базовый URL API — `import.meta.env.VITE_API_URL ?? '/api/v1'`; CORS на сервере не настроен;
+- сессия: токен в `localStorage` (`cg.session-token`), восстановительный код не персистится;
+- язык: RU/EN на экранах входа, кода и дома; по умолчанию `cg.locale`, иначе
+  `navigator.language` (`en…` → EN, остальные → RU); выбор сохраняется в `cg.locale`.
+
 ## 4. Mobile
 
 ```bash
 cd mobile
+cp .env.example .env   # опционально: без него используется http://localhost:8080
 npm install
-npm run start   # Expo dev server: QR-код для Expo Go
-npm run android # или npm run ios — запуск на эмуляторе/симуляторе
+npm run start          # Expo dev server: QR-код для Expo Go
+npm run android        # или npm run ios — запуск на эмуляторе/симуляторе
 ```
 
-Нужен Expo Go на устройстве либо эмулятор Android / симулятор iOS. Сборки в сторы
-не настроены.
+`EXPO_PUBLIC_API_URL` содержит **только origin**, `/api/v1` приложение добавляет само:
+
+| Где запущено | Значение |
+|---|---|
+| iOS-симулятор / Expo web | `http://localhost:8080` (по умолчанию) |
+| Android-эмулятор | `http://10.0.2.2:8080` — так эмулятор видит хост-машину |
+| Expo Go на телефоне | `http://<LAN-IP-компьютера>:8080`; телефон и компьютер в одной сети |
+
+Комментарии и примеры — в `mobile/.env.example`; сам `.env` в git не попадает. После
+изменения `.env` перезапустите Expo (`npm run start -- --clear`). Сессия и выбранный язык
+хранятся только в памяти: перезапуск приложения возвращает на экран входа, язык — RU.
+Нужен Expo Go на устройстве либо эмулятор Android / симулятор iOS. Сборки в сторы не настроены.
+
+## 5. Проверка регистрации и входа через curl
+
+Сервер должен быть запущен, `/health` — 200. Сценарий печатает реальные код и токен в
+терминал: не копируйте их в issues, чаты и логи, а временные файлы `/tmp/cg-*.json`
+удалите после проверки.
+
+```bash
+BASE=http://localhost:8080/api/v1
+
+# 1. Регистрация: имя после trim — от 1 до 32 символов
+curl -s -X POST "$BASE/auth/register" -H 'content-type: application/json' \
+  -d '{"name":"Тестовый игрок"}' | tee /tmp/cg-register.json
+# 201 {"user":{"id":"...","name":"Тестовый игрок","createdAt":"..."},
+#      "recoveryCode":"XXXX-XXXX-XXXX-XXXX-XXXX-XXXX","sessionToken":"..."}
+
+CODE=$(node -e 'process.stdout.write(require("/tmp/cg-register.json").recoveryCode)')
+TOKEN=$(node -e 'process.stdout.write(require("/tmp/cg-register.json").sessionToken)')
+
+# 2. Текущий пользователь по токену из регистрации
+curl -s "$BASE/auth/me" -H "authorization: Bearer $TOKEN"; echo
+# 200 {"user":{...}} — без recoveryCode и sessionToken
+
+# 3. Повторный вход тем же кодом в нижнем регистре и с пробелами вместо дефисов
+NORMALIZED=$(node -e 'process.stdout.write(process.argv[1].toLowerCase().replace(/-/g," "))' "$CODE")
+curl -s -X POST "$BASE/auth/login" -H 'content-type: application/json' \
+  -d "{\"recoveryCode\":\"$NORMALIZED\"}" | tee /tmp/cg-login.json
+# 200 {"user":{...},"sessionToken":"..."} — новый токен
+LOGIN_TOKEN=$(node -e 'process.stdout.write(require("/tmp/cg-login.json").sessionToken)')
+
+# 4. Выход: сессия удаляется, повторный запрос — 401
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$BASE/auth/logout" \
+  -H "authorization: Bearer $LOGIN_TOKEN"                                  # 204
+curl -s "$BASE/auth/me" -H "authorization: Bearer $LOGIN_TOKEN"; echo     # 401 ERR_UNAUTHORIZED
+
+# 5. Ошибки валидации и неверного кода
+curl -s -X POST "$BASE/auth/login" -H 'content-type: application/json' \
+  -d '{"recoveryCode":"ZZZZZZZZZZZZZZZZZZZZZZZZ"}'; echo   # 401 ERR_INVALID_RECOVERY_CODE
+curl -s -X POST "$BASE/auth/register" -H 'content-type: application/json' \
+  -d '{"name":"   "}'; echo                                # 400 ERR_VALIDATION
+```
+
+## 6. i18n и переключение языка
+
+- словари: `web/src/i18n/locales/ru.ts` (источник ключей, `as const`) и `en.ts`
+  (`Record<MessageKey, string>`); в mobile — `mobile/src/i18n/locales/`;
+- пропущенный или лишний ключ в `en` ломает `tsc`, поэтому словари проверяются typecheck;
+- новый текст добавляется сначала в `ru.ts`, затем в `en.ts`;
+- переключатель RU/EN есть на экранах входа и дома в обоих клиентах (в web также на экране
+  кода); метки `RU`/`EN` не переводятся;
+- web: стартовая локаль — `cg.locale` → `navigator.language` (`en…` → EN, иначе RU), выбор
+  сохраняется; mobile: по умолчанию RU, выбор живёт до перезапуска;
+- ошибки API локализуются по `code`/HTTP-статусу; технический английский `message` сервера
+  пользователю не показывается.
+
+## 7. Проверки
+
+```bash
+# server: типы, стиль, сборка и unit-тесты (Node 26)
+cd server && npm run typecheck && npm run lint && npm run build && npm test
+
+# web: типы, стиль и production-сборка
+cd web && npm run typecheck && npm run lint && npm run build
+
+# mobile: типы и стиль (сборку и эмулятор в песочнице не запускаем)
+cd mobile && npm run typecheck && npm run lint
+```
+
+Браузерные клики, визуальная проверка и переключение языка в реальном браузере/эмуляторе
+автоматизацией не покрыты — проверяются вручную против запущенного dev-сервера.
+
+## Известные ограничения
+
+- нет rate limiting и защиты от перебора восстановительных кодов;
+- CORS не настроен: web работает через Vite-прокси, mobile обращается к API напрямую;
+- мобильная сессия и выбранный язык не персистятся (нужны AsyncStorage/SecureStore);
+- нет клиентских автотестов UI и браузерного/эмуляторного e2e;
+- игровых экранов и логики нет;
+- восстановительный код показывается один раз; без кода доступ не восстановить.
 
 ## Остановка
 
@@ -86,3 +201,9 @@ npm run infra:down
 | `Invalid environment configuration: DATABASE_URL: Required` | нет `server/.env` или переменных — скопируйте `.env.example` |
 | `service "postgres" is unhealthy` | смотрите `npm run infra:logs` |
 | `/health` вернул 503 | в теле ответа видно, что `down`; проверьте `npm run infra:ps` |
+| `relation "users" does not exist` | не применены миграции: `cd server && npm run db:migrate` |
+| `npm test` падает с `test at dist` / `MODULE_NOT_FOUND` | запущен Node 24; проект требует Node 26 (`node --version`) |
+| API отвечает `401 ERR_INVALID_RECOVERY_CODE` | код неверный или не существует; регистр, дефисы и пробелы не важны, `O`→`0`, `I`/`L`→`1` |
+| API отвечает `400 ERR_VALIDATION` | имя пустое или длиннее 32 символов; код пустой или длиннее 64 символов |
+| web: «Не удалось связаться с сервером» | сервер не запущен или Vite-прокси не работает; проверьте `/health` и `web/vite.config.ts` |
+| mobile на устройстве не видит API | `localhost` — это само устройство: укажите LAN IP компьютера в `EXPO_PUBLIC_API_URL`; для Android-эмулятора — `http://10.0.2.2:8080` |
