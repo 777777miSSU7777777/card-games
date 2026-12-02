@@ -8,6 +8,7 @@ const apiProxy = {
   '/api': {
     target: API_PROXY_TARGET,
     changeOrigin: true,
+    ws: true,
   },
 };
 

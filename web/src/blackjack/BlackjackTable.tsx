@@ -1,0 +1,530 @@
+import {
+  Alert,
+  Badge,
+  Button,
+  Divider,
+  Group,
+  Loader,
+  Paper,
+  SimpleGrid,
+  Stack,
+  Text,
+  Title,
+} from '@mantine/core';
+import { useEffect, useRef } from 'react';
+import type {
+  BlackjackAction,
+  Card,
+  ClientEvent,
+  DealerState,
+  HandOutcome,
+  Phase,
+  PlayerState,
+  PlayerStatus,
+  Suit,
+} from '../api/blackjack-api.js';
+import { type MessageKey, translateError } from '../i18n/i18n.js';
+import { useTranslation } from '../i18n/use-translation.js';
+import { useAppDispatch, useAppSelector } from '../store.js';
+import {
+  connectionChanged,
+  errorCleared,
+  errorReceived,
+  gameReceived,
+  resetBlackjack,
+} from './blackjack-slice.js';
+import { type BlackjackConnectionStatus, BlackjackSocket } from './blackjack-socket.js';
+
+const CONNECTION_LABEL_KEYS: Record<BlackjackConnectionStatus, MessageKey> = {
+  idle: 'blackjack.connection.idle',
+  connecting: 'blackjack.connection.connecting',
+  open: 'blackjack.connection.open',
+  reconnecting: 'blackjack.connection.reconnecting',
+  closed: 'blackjack.connection.closed',
+};
+
+const CONNECTION_COLORS: Record<BlackjackConnectionStatus, string> = {
+  idle: 'gray',
+  connecting: 'blue',
+  open: 'green',
+  reconnecting: 'yellow',
+  closed: 'red',
+};
+
+const PHASE_LABEL_KEYS: Record<Phase, MessageKey> = {
+  lobby: 'blackjack.phase.lobby',
+  player_turns: 'blackjack.phase.playerTurns',
+  settled: 'blackjack.phase.settled',
+};
+
+const PLAYER_STATUS_LABEL_KEYS: Record<PlayerStatus, MessageKey> = {
+  playing: 'blackjack.status.playing',
+  stood: 'blackjack.status.stood',
+  bust: 'blackjack.status.bust',
+  blackjack: 'blackjack.status.blackjack',
+};
+
+const PLAYER_STATUS_COLORS: Record<PlayerStatus, string> = {
+  playing: 'blue',
+  stood: 'gray',
+  bust: 'red',
+  blackjack: 'yellow',
+};
+
+const OUTCOME_LABEL_KEYS: Record<HandOutcome, MessageKey> = {
+  win: 'blackjack.outcome.win',
+  lose: 'blackjack.outcome.lose',
+  push: 'blackjack.outcome.push',
+  blackjack: 'blackjack.outcome.blackjack',
+};
+
+const OUTCOME_COLORS: Record<HandOutcome, string> = {
+  win: 'green',
+  lose: 'red',
+  push: 'gray',
+  blackjack: 'yellow',
+};
+
+const SUIT_LABEL_KEYS: Record<Suit, MessageKey> = {
+  clubs: 'blackjack.suit.clubs',
+  diamonds: 'blackjack.suit.diamonds',
+  hearts: 'blackjack.suit.hearts',
+  spades: 'blackjack.suit.spades',
+};
+
+const SUIT_SYMBOLS: Record<Suit, string> = {
+  clubs: '♣',
+  diamonds: '♦',
+  hearts: '♥',
+  spades: '♠',
+};
+
+const RED_SUITS: ReadonlySet<Suit> = new Set<Suit>(['diamonds', 'hearts']);
+
+const CARD_STYLE = {
+  width: 44,
+  height: 62,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+} as const;
+
+interface BlackjackTableProps {
+  readonly roomId: string;
+}
+
+/**
+ * Blackjack table of one room.
+ *
+ * The component owns the room WebSocket: it connects on mount, mirrors socket events into the
+ * `blackjack` slice and disconnects on unmount (leaving the room or going back). It renders the
+ * authoritative `GameView` and sends player intents only; all rules stay on the server.
+ */
+export function BlackjackTable({ roomId }: BlackjackTableProps) {
+  const dispatch = useAppDispatch();
+  const { locale, t } = useTranslation();
+  const game = useAppSelector((state) => state.blackjack.game);
+  const connection = useAppSelector((state) => state.blackjack.connection);
+  const error = useAppSelector((state) => state.blackjack.error);
+  const currentUser = useAppSelector((state) => state.auth.user);
+  const socketRef = useRef<BlackjackSocket | null>(null);
+
+  useEffect(() => {
+    const socket = new BlackjackSocket(roomId, {
+      onStatus: (status) => {
+        dispatch(connectionChanged(status));
+        if (status === 'open') {
+          dispatch(errorCleared());
+        }
+      },
+      onState: (state) => {
+        dispatch(gameReceived(state));
+      },
+      onError: (socketError) => {
+        dispatch(errorReceived(socketError));
+      },
+    });
+
+    socketRef.current = socket;
+    socket.connect();
+
+    return () => {
+      socket.disconnect();
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
+      dispatch(resetBlackjack());
+    };
+  }, [dispatch, roomId]);
+
+  const send = (event: ClientEvent): void => {
+    dispatch(errorCleared());
+    socketRef.current?.send(event);
+  };
+
+  const sendAction = (action: BlackjackAction): void => {
+    send({ event: action, data: {} });
+  };
+
+  const phase = game?.phase ?? 'lobby';
+  const currentPlayer = game?.players.find((player) => player.userId === currentUser?.id) ?? null;
+  const connectionOpen = connection === 'open';
+  const canStartRound =
+    connectionOpen && game !== null && (game.phase === 'lobby' || game.phase === 'settled');
+  const isMyTurn =
+    connectionOpen &&
+    game !== null &&
+    game.phase === 'player_turns' &&
+    currentUser !== null &&
+    game.currentTurnUserId === currentUser.id &&
+    currentPlayer !== null &&
+    currentPlayer.status === 'playing';
+  const canDouble = isMyTurn && currentPlayer !== null && currentPlayer.cards.length === 2;
+  const isSpectator =
+    game !== null &&
+    game.phase === 'player_turns' &&
+    (currentUser === null || !game.players.some((player) => player.userId === currentUser.id));
+  const dealerHasCards = game !== null && (game.dealer.cards.length > 0 || game.dealer.hidden);
+
+  return (
+    <Paper component="section" aria-label={t('blackjack.title')} withBorder radius="md" p="md">
+      <Stack gap="lg">
+        <Stack gap="xs">
+          <Group justify="space-between" align="flex-start" gap="sm" wrap="wrap">
+            <Title order={2}>{t('blackjack.table.title')}</Title>
+            <Badge
+              color={CONNECTION_COLORS[connection]}
+              variant="light"
+              role="status"
+              aria-live="polite"
+              aria-label={`${t('blackjack.connection.label')}: ${t(CONNECTION_LABEL_KEYS[connection])}`}
+            >
+              {t(CONNECTION_LABEL_KEYS[connection])}
+            </Badge>
+          </Group>
+
+          <Group gap="xs" wrap="wrap">
+            <Badge variant="light">{t(PHASE_LABEL_KEYS[phase])}</Badge>
+            {game !== null && game.round > 0 ? (
+              <Text size="sm" c="dimmed">
+                {t('blackjack.round', { round: game.round })}
+              </Text>
+            ) : null}
+          </Group>
+
+          {game !== null ? (
+            <Text size="sm" c="dimmed">
+              {t('blackjack.rules', {
+                bet: game.rules.bet,
+                standsOn: game.rules.dealerStandsOn,
+                numerator: game.rules.blackjackPayout.numerator,
+                denominator: game.rules.blackjackPayout.denominator,
+              })}
+            </Text>
+          ) : null}
+        </Stack>
+
+        {error !== null ? (
+          <Alert
+            color="red"
+            title={t('errors.title')}
+            withCloseButton
+            closeButtonLabel={t('blackjack.error.dismiss')}
+            onClose={() => dispatch(errorCleared())}
+            role="alert"
+          >
+            {translateError(locale, { code: error })}
+          </Alert>
+        ) : null}
+
+        {game === null ? (
+          <Stack align="center" gap="sm" py="md">
+            {connection === 'closed' ? (
+              <Text c="dimmed">{t('blackjack.unavailable')}</Text>
+            ) : (
+              <>
+                <Loader size="sm" />
+                <Text c="dimmed">{t('blackjack.waiting')}</Text>
+              </>
+            )}
+          </Stack>
+        ) : (
+          <>
+            <DealerSection dealer={game.dealer} hasCards={dealerHasCards} />
+
+            <Divider />
+
+            <Stack component="section" aria-label={t('blackjack.players.title')} gap="sm">
+              <Title order={3}>{t('blackjack.players.title')}</Title>
+              {game.players.length === 0 ? (
+                <Text size="sm" c="dimmed">
+                  {t('blackjack.lobby.empty')}
+                </Text>
+              ) : (
+                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+                  {game.players.map((player) => (
+                    <PlayerArticle
+                      key={player.userId}
+                      player={player}
+                      isCurrentUser={player.userId === currentUser?.id}
+                      isTurn={game.currentTurnUserId === player.userId}
+                    />
+                  ))}
+                </SimpleGrid>
+              )}
+            </Stack>
+
+            {isSpectator ? <Alert color="blue">{t('blackjack.spectator')}</Alert> : null}
+
+            <Group role="group" aria-label={t('blackjack.actions')} gap="sm" wrap="wrap">
+              <Button
+                onClick={() => send({ event: 'start_round', data: {} })}
+                disabled={!canStartRound}
+              >
+                {t('blackjack.action.startRound')}
+              </Button>
+              <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
+                {t('blackjack.action.hit')}
+              </Button>
+              <Button
+                variant="light"
+                color="gray"
+                onClick={() => sendAction('stand')}
+                disabled={!isMyTurn}
+              >
+                {t('blackjack.action.stand')}
+              </Button>
+              <Button
+                variant="light"
+                color="yellow"
+                onClick={() => sendAction('double')}
+                disabled={!canDouble}
+              >
+                {t('blackjack.action.double')}
+              </Button>
+            </Group>
+
+            <Divider />
+
+            <Stack component="section" aria-label={t('blackjack.scoreboard.title')} gap="xs">
+              <Title order={3}>{t('blackjack.scoreboard.title')}</Title>
+              {game.scoreboard.length === 0 ? (
+                <Text size="sm" c="dimmed">
+                  {t('blackjack.scoreboard.empty')}
+                </Text>
+              ) : (
+                <Stack gap={6}>
+                  {game.scoreboard.map((entry) => (
+                    <Group key={entry.userId} justify="space-between" gap="sm" wrap="wrap">
+                      <Group gap="xs" wrap="wrap">
+                        <Text size="sm" fw={entry.userId === currentUser?.id ? 600 : 400}>
+                          {entry.name}
+                        </Text>
+                        {entry.userId === currentUser?.id ? (
+                          <Badge size="xs" variant="outline">
+                            {t('room.member.you')}
+                          </Badge>
+                        ) : null}
+                      </Group>
+                      <Text
+                        size="sm"
+                        fw={600}
+                        c={entry.score > 0 ? 'green.7' : entry.score < 0 ? 'red.7' : undefined}
+                      >
+                        {formatSigned(entry.score)}
+                      </Text>
+                    </Group>
+                  ))}
+                </Stack>
+              )}
+            </Stack>
+          </>
+        )}
+      </Stack>
+    </Paper>
+  );
+}
+
+interface DealerSectionProps {
+  readonly dealer: DealerState;
+  readonly hasCards: boolean;
+}
+
+function DealerSection({ dealer, hasCards }: DealerSectionProps) {
+  const { t } = useTranslation();
+
+  return (
+    <Paper
+      component="section"
+      aria-label={t('blackjack.dealer.title')}
+      withBorder
+      radius="md"
+      p="md"
+    >
+      <Stack gap="xs">
+        <Group justify="space-between" gap="sm" wrap="wrap">
+          <Title order={3}>{t('blackjack.dealer.title')}</Title>
+          {hasCards ? (
+            <Text size="sm" c="dimmed">
+              {dealer.hidden
+                ? t('blackjack.dealer.visibleTotal', { total: dealer.total })
+                : t('blackjack.total', { total: dealer.total })}
+            </Text>
+          ) : null}
+        </Group>
+
+        {hasCards ? (
+          <CardRow
+            cards={dealer.cards}
+            hidden={dealer.hidden}
+            label={t('blackjack.cards.dealer')}
+          />
+        ) : (
+          <Text size="sm" c="dimmed">
+            {t('blackjack.dealer.empty')}
+          </Text>
+        )}
+      </Stack>
+    </Paper>
+  );
+}
+
+interface PlayerArticleProps {
+  readonly player: PlayerState;
+  readonly isCurrentUser: boolean;
+  readonly isTurn: boolean;
+}
+
+function PlayerArticle({ player, isCurrentUser, isTurn }: PlayerArticleProps) {
+  const { t } = useTranslation();
+
+  return (
+    <Paper
+      component="article"
+      aria-label={player.name}
+      withBorder
+      radius="md"
+      p="sm"
+      style={isTurn ? { borderColor: 'var(--mantine-color-blue-6)' } : undefined}
+    >
+      <Stack gap="xs">
+        <Group justify="space-between" align="flex-start" gap="xs" wrap="wrap">
+          <Group gap="xs" wrap="wrap">
+            <Text fw={600}>{player.name}</Text>
+            {isCurrentUser ? (
+              <Badge size="xs" variant="outline">
+                {t('room.member.you')}
+              </Badge>
+            ) : null}
+          </Group>
+          <Group gap="xs" wrap="wrap">
+            {isTurn ? (
+              <Badge color="blue" size="sm">
+                {t('blackjack.turn')}
+              </Badge>
+            ) : null}
+            <Badge color={PLAYER_STATUS_COLORS[player.status]} size="sm" variant="light">
+              {t(PLAYER_STATUS_LABEL_KEYS[player.status])}
+            </Badge>
+          </Group>
+        </Group>
+
+        <CardRow cards={player.cards} label={t('blackjack.cards.player', { name: player.name })} />
+
+        <Group gap="lg" wrap="wrap">
+          <Text size="sm">{t('blackjack.total', { total: player.total })}</Text>
+          <Text size="sm">{t('blackjack.bet', { bet: player.bet })}</Text>
+        </Group>
+
+        {player.outcome !== null ? (
+          <Group gap="sm" wrap="wrap">
+            <Badge color={OUTCOME_COLORS[player.outcome]} size="sm">
+              {t(OUTCOME_LABEL_KEYS[player.outcome])}
+            </Badge>
+            <Text
+              size="sm"
+              fw={600}
+              c={player.net > 0 ? 'green.7' : player.net < 0 ? 'red.7' : 'dimmed'}
+            >
+              {t('blackjack.roundScore', { net: formatSigned(player.net) })}
+            </Text>
+          </Group>
+        ) : null}
+      </Stack>
+    </Paper>
+  );
+}
+
+interface CardRowProps {
+  readonly cards: readonly Card[];
+  readonly label: string;
+  readonly hidden?: boolean;
+}
+
+function CardRow({ cards, label, hidden = false }: CardRowProps) {
+  const { t } = useTranslation();
+
+  return (
+    <Group gap={4} wrap="wrap" role="group" aria-label={label}>
+      {cards.map((card) => (
+        <PlayingCard
+          key={`${card.suit}-${card.rank}`}
+          card={card}
+          label={t('blackjack.card.aria', {
+            rank: card.rank,
+            suit: t(SUIT_LABEL_KEYS[card.suit]),
+          })}
+        />
+      ))}
+      {hidden ? <FaceDownCard label={t('blackjack.card.back')} /> : null}
+    </Group>
+  );
+}
+
+interface PlayingCardProps {
+  readonly card: Card;
+  readonly label: string;
+}
+
+function PlayingCard({ card, label }: PlayingCardProps) {
+  return (
+    <Paper withBorder radius="sm" p={4} role="img" aria-label={label} style={CARD_STYLE}>
+      <Text
+        size="md"
+        fw={700}
+        lh={1}
+        c={RED_SUITS.has(card.suit) ? 'red.7' : undefined}
+        aria-hidden
+      >
+        {card.rank}
+        {SUIT_SYMBOLS[card.suit]}
+      </Text>
+    </Paper>
+  );
+}
+
+interface FaceDownCardProps {
+  readonly label: string;
+}
+
+function FaceDownCard({ label }: FaceDownCardProps) {
+  return (
+    <Paper
+      withBorder
+      radius="sm"
+      p={4}
+      role="img"
+      aria-label={label}
+      style={CARD_STYLE}
+      bg="var(--mantine-color-default-hover)"
+    >
+      <Text size="lg" fw={700} c="dimmed" aria-hidden>
+        ?
+      </Text>
+    </Paper>
+  );
+}
+
+function formatSigned(value: number): string {
+  return value > 0 ? `+${value}` : String(value);
+}

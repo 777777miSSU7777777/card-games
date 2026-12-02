@@ -103,6 +103,24 @@ export function translateError(locale: Locale, error: ErrorDescriptor): string {
       return translate(locale, 'errors.cannotKickOwner');
     case 'ERR_MEMBER_NOT_FOUND':
       return translate(locale, 'errors.memberNotFound');
+    case 'ERR_BLACKJACK_NOT_BLACKJACK':
+      return translate(locale, 'errors.blackjack.notBlackjack');
+    case 'ERR_BLACKJACK_WRONG_PHASE':
+      return translate(locale, 'errors.blackjack.wrongPhase');
+    case 'ERR_BLACKJACK_NOT_YOUR_TURN':
+      return translate(locale, 'errors.blackjack.notYourTurn');
+    case 'ERR_BLACKJACK_INVALID_ACTION':
+      return translate(locale, 'errors.blackjack.invalidAction');
+    case 'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED':
+      return translate(locale, 'errors.blackjack.doubleNotAllowed');
+    case 'ERR_BLACKJACK_NO_PLAYERS':
+      return translate(locale, 'errors.blackjack.noPlayers');
+    case 'ERR_BLACKJACK_TABLE_FULL':
+      return translate(locale, 'errors.blackjack.tableFull');
+    case 'ERR_BLACKJACK_DECK_EXHAUSTED':
+      return translate(locale, 'errors.blackjack.deckExhausted');
+    case 'ERR_BLACKJACK_UNKNOWN_EVENT':
+      return translate(locale, 'errors.blackjack.unknownEvent');
     default:
       break;
   }

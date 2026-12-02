@@ -1,6 +1,7 @@
 import { Alert, Badge, Button, Code, Group, Modal, Paper, Stack, Text, Title } from '@mantine/core';
 import { useEffect, useRef, useState } from 'react';
 import type { RoomMember } from '../api/rooms-api.js';
+import { BlackjackTable } from '../blackjack/BlackjackTable.js';
 import { translateError } from '../i18n/i18n.js';
 import { LanguageSwitcher } from '../i18n/language-switcher.js';
 import { useTranslation } from '../i18n/use-translation.js';
@@ -160,6 +161,8 @@ export function RoomScreen() {
             {t(roleLabelKey(room.role))}
           </Badge>
         </Group>
+
+        {room.game === 'blackjack' ? <BlackjackTable roomId={room.id} /> : null}
 
         {isOwner && inviteCode !== null ? (
           <Stack gap="xs">

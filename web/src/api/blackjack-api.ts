@@ -1,0 +1,283 @@
+/**
+ * Wire contract of the blackjack MVP.
+ *
+ * The shapes mirror `docs/blackjack.md` and `server/src/blackjack/blackjack.types.ts`.
+ * They are duplicated instead of imported because `web` does not depend on `server` source.
+ * Only the public `GameView` is represented: the deck, the dealer hole card and tokens never
+ * reach the client.
+ */
+
+/** WebSocket endpoint, relative to the API base URL configured by `VITE_API_URL`. */
+export const BLACKJACK_WS_SUFFIX = '/blackjack/ws';
+
+/** Same-origin API base used when `VITE_API_URL` is absent, matching `api/client.ts`. */
+const DEFAULT_API_BASE_URL = '/api/v1';
+
+/** Suits of a standard 52-card deck. */
+export type Suit = 'clubs' | 'diamonds' | 'hearts' | 'spades';
+
+/** Ranks of a standard 52-card deck, two through ace. */
+export type Rank = '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | 'J' | 'Q' | 'K' | 'A';
+
+/** A single public card. */
+export interface Card {
+  readonly suit: Suit;
+  readonly rank: Rank;
+}
+
+/** Round lifecycle of a room's game. */
+export type Phase = 'lobby' | 'player_turns' | 'settled';
+
+/** Public status of a player's hand. */
+export type PlayerStatus = 'playing' | 'stood' | 'bust' | 'blackjack';
+
+/** Settlement outcome; `blackjack` means a natural blackjack win paid 3:2. */
+export type HandOutcome = 'win' | 'lose' | 'push' | 'blackjack';
+
+/** Public state of a player in the current round. */
+export interface PlayerState {
+  readonly userId: string;
+  readonly name: string;
+  cards: Card[];
+  readonly total: number;
+  readonly bet: number;
+  readonly status: PlayerStatus;
+  /** `null` until the round is settled. */
+  readonly outcome: HandOutcome | null;
+  /** Score delta of the round, `0` until the round is settled. */
+  readonly net: number;
+}
+
+/**
+ * Dealer state shown to clients. While `hidden` is true the hole card is absent from `cards`
+ * and `total` covers only the visible cards.
+ */
+export interface DealerState {
+  cards: Card[];
+  readonly total: number;
+  readonly hidden: boolean;
+}
+
+/** Cumulative score of a user; no balance or money is kept anywhere. */
+export interface ScoreboardEntry {
+  readonly userId: string;
+  readonly name: string;
+  readonly score: number;
+}
+
+/** Static MVP rules; the server enforces them and clients render them. */
+export interface GameRules {
+  readonly bet: number;
+  readonly doubleBet: number;
+  readonly dealerStandsOn: number;
+  readonly blackjackPayout: {
+    readonly numerator: number;
+    readonly denominator: number;
+  };
+  readonly splitAllowed: false;
+  readonly insuranceAllowed: false;
+  readonly surrenderAllowed: false;
+}
+
+/** Public snapshot of the game; identical for every subscriber of a room. */
+export interface GameView {
+  readonly roomId: string;
+  /** `0` in a fresh lobby and incremented when a round starts. */
+  readonly round: number;
+  readonly phase: Phase;
+  players: PlayerState[];
+  readonly dealer: DealerState;
+  /** User whose turn it is, or `null` in `lobby` and `settled`. */
+  readonly currentTurnUserId: string | null;
+  scoreboard: ScoreboardEntry[];
+  readonly rules: GameRules;
+}
+
+/** Player actions accepted during `player_turns`. */
+export type BlackjackAction = 'hit' | 'stand' | 'double';
+
+/** Empty payload of client frames that carry no data. */
+export type EmptyPayload = Record<string, never>;
+
+/** First client frame. `token` is the raw bearer token and never appears in a URL. */
+export interface AuthClientEvent {
+  readonly event: 'auth';
+  readonly data: {
+    readonly token: string;
+    readonly roomId: string;
+  };
+}
+
+/** Starts a round in `lobby` or `settled`. */
+export interface StartRoundClientEvent {
+  readonly event: 'start_round';
+  readonly data: EmptyPayload;
+}
+
+/** A player action; the payload is always empty. */
+export interface ActionClientEvent {
+  readonly event: BlackjackAction;
+  readonly data: EmptyPayload;
+}
+
+/** Client-to-server frame: one JSON object per WebSocket text frame. */
+export type ClientEvent = AuthClientEvent | StartRoundClientEvent | ActionClientEvent;
+
+/** Successful authentication; followed immediately by a `state` frame. */
+export interface AuthOkServerEvent {
+  readonly type: 'auth_ok';
+  readonly data: {
+    readonly userId: string;
+  };
+}
+
+/** Current public state, broadcast after authentication and every state change. */
+export interface StateServerEvent {
+  readonly type: 'state';
+  readonly data: GameView;
+}
+
+/** Recoverable error; the UI localizes `code` and never shows `message` verbatim. */
+export interface ErrorServerEvent {
+  readonly type: 'error';
+  readonly data: {
+    readonly code: ErrorCode;
+    readonly message: string;
+  };
+}
+
+/** Server-to-client frame: one JSON object per WebSocket text frame. */
+export type ServerEvent = AuthOkServerEvent | StateServerEvent | ErrorServerEvent;
+
+/** All wire error codes of the blackjack protocol. */
+export const BLACKJACK_ERROR_CODES = [
+  'ERR_BLACKJACK_NOT_BLACKJACK',
+  'ERR_BLACKJACK_WRONG_PHASE',
+  'ERR_BLACKJACK_NOT_YOUR_TURN',
+  'ERR_BLACKJACK_INVALID_ACTION',
+  'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED',
+  'ERR_BLACKJACK_NO_PLAYERS',
+  'ERR_BLACKJACK_TABLE_FULL',
+  'ERR_BLACKJACK_DECK_EXHAUSTED',
+  'ERR_BLACKJACK_UNKNOWN_EVENT',
+  'ERR_UNAUTHORIZED',
+  'ERR_ROOM_NOT_FOUND',
+] as const;
+
+/** Wire error codes; `message` is a short technical English description. */
+export type ErrorCode = (typeof BLACKJACK_ERROR_CODES)[number];
+
+const ERROR_CODE_SET: ReadonlySet<string> = new Set(BLACKJACK_ERROR_CODES);
+
+/** Returns true for a known blackjack wire error code. */
+export function isErrorCode(value: string): value is ErrorCode {
+  return ERROR_CODE_SET.has(value);
+}
+
+/**
+ * Builds the WebSocket URL of the blackjack endpoint.
+ *
+ * `VITE_API_URL` is treated as the API base and converted from HTTP to WS. A relative base
+ * (the default `/api/v1`) resolves against the current origin, so the Vite `/api` proxy with
+ * `ws: true` handles the connection in dev and preview.
+ */
+export function buildBlackjackWebSocketUrl(): string {
+  const configuredBaseUrl = import.meta.env.VITE_API_URL;
+  const baseUrl =
+    typeof configuredBaseUrl === 'string' && configuredBaseUrl.trim().length > 0
+      ? configuredBaseUrl.trim().replace(/\/+$/, '')
+      : DEFAULT_API_BASE_URL;
+  const url = new URL(`${baseUrl}${BLACKJACK_WS_SUFFIX}`, window.location.href);
+
+  if (url.protocol === 'https:') {
+    url.protocol = 'wss:';
+  } else if (url.protocol === 'http:') {
+    url.protocol = 'ws:';
+  }
+
+  return url.toString();
+}
+
+/**
+ * Parses one server text frame.
+ *
+ * Invalid JSON and frames with an unknown or malformed payload return `null`: an unexpected
+ * frame must never crash the socket or replace a valid game state. The payload of a `state`
+ * frame is validated only at the top level; the server remains the authority for its contents.
+ */
+export function parseServerEvent(payload: string): ServerEvent | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+
+  if (!isRecord(parsed)) {
+    return null;
+  }
+
+  switch (parsed.type) {
+    case 'auth_ok': {
+      const data = parsed.data;
+      if (!isRecord(data) || typeof data.userId !== 'string') {
+        return null;
+      }
+
+      return { type: 'auth_ok', data: { userId: data.userId } };
+    }
+    case 'state': {
+      if (!isGameView(parsed.data)) {
+        return null;
+      }
+
+      return { type: 'state', data: parsed.data };
+    }
+    case 'error': {
+      const data = parsed.data;
+      if (
+        !isRecord(data) ||
+        typeof data.code !== 'string' ||
+        typeof data.message !== 'string' ||
+        !isErrorCode(data.code)
+      ) {
+        return null;
+      }
+
+      return { type: 'error', data: { code: data.code, message: data.message } };
+    }
+    default:
+      return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPhase(value: unknown): value is Phase {
+  return value === 'lobby' || value === 'player_turns' || value === 'settled';
+}
+
+function isDealerState(value: unknown): value is DealerState {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.cards) &&
+    typeof value.total === 'number' &&
+    typeof value.hidden === 'boolean'
+  );
+}
+
+function isGameView(value: unknown): value is GameView {
+  return (
+    isRecord(value) &&
+    typeof value.roomId === 'string' &&
+    typeof value.round === 'number' &&
+    isPhase(value.phase) &&
+    Array.isArray(value.players) &&
+    isDealerState(value.dealer) &&
+    (value.currentTurnUserId === null || typeof value.currentTurnUserId === 'string') &&
+    Array.isArray(value.scoreboard) &&
+    isRecord(value.rules)
+  );
+}

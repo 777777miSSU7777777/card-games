@@ -1,0 +1,217 @@
+/**
+ * Domain contract for the blackjack MVP.
+ *
+ * This module contains types and constants only. The engine, the Redis store, the HTTP
+ * controller and the WebSocket gateway import it so that the wire format and the persisted
+ * state stay in sync. See `docs/blackjack.md` for the rules and the full protocol.
+ */
+
+/** Suits of a standard 52-card deck. */
+export const SUITS = ['clubs', 'diamonds', 'hearts', 'spades'] as const;
+
+export type Suit = (typeof SUITS)[number];
+
+/** Ranks of a standard 52-card deck, two through ace. */
+export const RANKS = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'] as const;
+
+export type Rank = (typeof RANKS)[number];
+
+/** A single card. Face cards are worth 10 and an ace is worth 11 or 1. */
+export interface Card {
+  readonly suit: Suit;
+  readonly rank: Rank;
+}
+
+/** Fixed bet of every player at the start of a round. */
+export const BET = 10;
+
+/** The dealer draws while the hand total is below this value and stands on it. */
+export const DEALER_STANDS_ON = 17;
+
+/**
+ * 12 players use 26 of the 52 cards at the deal, leaving a 26-card reserve for hits and
+ * dealer draws. A larger table is rejected before any card is dealt.
+ */
+export const MAX_ROUND_PLAYERS = 12;
+
+/** Redis TTL of the persisted game state, refreshed on every write. */
+export const GAME_STATE_TTL_SECONDS = 86400;
+
+/** Prefix of the Redis key that stores the full `GameState` of a room. */
+export const GAME_STATE_KEY_PREFIX = 'cg:blackjack:game:';
+
+/** WebSocket endpoint. The path is absolute and independent of the HTTP global prefix. */
+export const BLACKJACK_WS_PATH = '/api/v1/blackjack/ws';
+
+/** How long a new WebSocket connection may wait for its `auth` frame. */
+export const AUTH_TIMEOUT_MS = 10000;
+
+/** Close code used when authentication fails or times out. */
+export const AUTH_FAILED_CLOSE_CODE = 4401;
+
+/** Round lifecycle of a room's game. */
+export type Phase = 'lobby' | 'player_turns' | 'settled';
+
+/** Public status of a player's hand. */
+export type PlayerStatus = 'playing' | 'stood' | 'bust' | 'blackjack';
+
+/** Settlement outcome; `blackjack` means a natural blackjack win paid 3:2. */
+export type HandOutcome = 'win' | 'lose' | 'push' | 'blackjack';
+
+/** Player state broadcast to every client. The hands of all players are public. */
+export interface PlayerState {
+  readonly userId: string;
+  readonly name: string;
+  readonly cards: readonly Card[];
+  readonly total: number;
+  /** Current stake: `BET` after the deal and `BET * 2` after a double. */
+  readonly bet: number;
+  readonly status: PlayerStatus;
+  /** `null` until the round is settled. */
+  readonly outcome: HandOutcome | null;
+  /** Score delta of the round, `0` until the round is settled. */
+  readonly net: number;
+}
+
+/**
+ * Dealer state broadcast to clients. While `hidden` is true the hole card is absent from
+ * `cards` and `total` covers the visible cards only.
+ */
+export interface DealerState {
+  readonly cards: readonly Card[];
+  readonly total: number;
+  readonly hidden: boolean;
+}
+
+/** Cumulative score of a user. No balance or money is kept anywhere. */
+export interface ScoreboardEntry {
+  readonly userId: string;
+  readonly name: string;
+  readonly score: number;
+}
+
+/** Static MVP rules; clients render them and the server enforces them. */
+export interface GameRules {
+  readonly bet: number;
+  readonly doubleBet: number;
+  readonly dealerStandsOn: number;
+  readonly blackjackPayout: {
+    readonly numerator: number;
+    readonly denominator: number;
+  };
+  readonly splitAllowed: false;
+  readonly insuranceAllowed: false;
+  readonly surrenderAllowed: false;
+}
+
+/** Public snapshot of the game; identical for every subscriber of a room. */
+export interface GameView {
+  readonly roomId: string;
+  /** `0` in a fresh lobby and incremented when a round starts. */
+  readonly round: number;
+  readonly phase: Phase;
+  readonly players: readonly PlayerState[];
+  readonly dealer: DealerState;
+  /** User whose turn it is, or `null` in `lobby` and `settled`. */
+  readonly currentTurnUserId: string | null;
+  readonly scoreboard: readonly ScoreboardEntry[];
+  readonly rules: GameRules;
+}
+
+/** Server-only dealer hand, including the hole card. Never sent to clients before settlement. */
+export interface DealerHand {
+  readonly cards: readonly Card[];
+  readonly total: number;
+}
+
+/**
+ * Full authoritative state persisted in Redis under `GAME_STATE_KEY_PREFIX + roomId`.
+ * It is never sent to clients as is: the view builder must mask the deck and the hole card.
+ */
+export interface GameState {
+  readonly roomId: string;
+  readonly round: number;
+  readonly phase: Phase;
+  /** Remaining deck; `deck[0]` is the next card and the deck is never exposed to clients. */
+  readonly deck: readonly Card[];
+  readonly players: readonly PlayerState[];
+  readonly dealer: DealerHand;
+  readonly currentTurnUserId: string | null;
+  readonly scoreboard: readonly ScoreboardEntry[];
+  readonly rules: GameRules;
+}
+
+/** Player actions accepted during `player_turns`. */
+export type BlackjackAction = 'hit' | 'stand' | 'double';
+
+/** Empty payload of client frames that carry no data. */
+export type EmptyPayload = Record<string, never>;
+
+/** First client frame. `token` is the raw bearer token and never appears in a URL. */
+export interface AuthClientEvent {
+  readonly event: 'auth';
+  readonly data: {
+    readonly token: string;
+    readonly roomId: string;
+  };
+}
+
+/** Starts a round in `lobby` or `settled`. */
+export interface StartRoundClientEvent {
+  readonly event: 'start_round';
+  readonly data: EmptyPayload;
+}
+
+/** A player action; the payload is always empty. */
+export interface ActionClientEvent {
+  readonly event: BlackjackAction;
+  readonly data: EmptyPayload;
+}
+
+/** Client-to-server frame: one JSON object per WebSocket text frame. */
+export type ClientEvent = AuthClientEvent | StartRoundClientEvent | ActionClientEvent;
+
+/** Successful authentication; followed immediately by a `state` frame. */
+export interface AuthOkServerEvent {
+  readonly type: 'auth_ok';
+  readonly data: {
+    readonly userId: string;
+  };
+}
+
+/** Current public state, broadcast after authentication and every state change. */
+export interface StateServerEvent {
+  readonly type: 'state';
+  readonly data: GameView;
+}
+
+/** Recoverable error; the client localizes `code` and does not show `message` verbatim. */
+export interface ErrorServerEvent {
+  readonly type: 'error';
+  readonly data: {
+    readonly code: ErrorCode;
+    readonly message: string;
+  };
+}
+
+/** Server-to-client frame: one JSON object per WebSocket text frame. */
+export type ServerEvent = AuthOkServerEvent | StateServerEvent | ErrorServerEvent;
+
+/** Wire error codes; `message` is a short technical English description. */
+export type ErrorCode =
+  | 'ERR_BLACKJACK_NOT_BLACKJACK'
+  | 'ERR_BLACKJACK_WRONG_PHASE'
+  | 'ERR_BLACKJACK_NOT_YOUR_TURN'
+  | 'ERR_BLACKJACK_INVALID_ACTION'
+  | 'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED'
+  | 'ERR_BLACKJACK_NO_PLAYERS'
+  | 'ERR_BLACKJACK_TABLE_FULL'
+  | 'ERR_BLACKJACK_DECK_EXHAUSTED'
+  | 'ERR_BLACKJACK_UNKNOWN_EVENT'
+  | 'ERR_UNAUTHORIZED'
+  | 'ERR_ROOM_NOT_FOUND';
+
+/** Response of `GET /api/v1/rooms/:id/blackjack`. */
+export interface BlackjackResult {
+  readonly game: GameView;
+}

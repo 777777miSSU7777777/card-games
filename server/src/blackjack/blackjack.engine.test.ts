@@ -1,0 +1,630 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  applyAction,
+  BLACKJACK_RULES,
+  BlackjackEngineError,
+  cardValue,
+  createDeck,
+  dealRound,
+  finishRound,
+  handTotal,
+  isBlackjack,
+  type RandomInt,
+  type RoundPlayerInput,
+  shuffleDeck,
+  toView,
+} from './blackjack.engine.js';
+import {
+  BET,
+  type BlackjackAction,
+  type Card,
+  DEALER_STANDS_ON,
+  type ErrorCode,
+  type GameState,
+  MAX_ROUND_PLAYERS,
+  type PlayerState,
+  RANKS,
+  type Rank,
+  SUITS,
+  type Suit,
+} from './blackjack.types.js';
+
+const ROOM_ID = '5d0f0a4e-0f6e-4a3c-9a3e-2f6b8c1d7e90';
+const PLAYERS: readonly RoundPlayerInput[] = [
+  { userId: 'user-1', name: 'Alice' },
+  { userId: 'user-2', name: 'Bob' },
+  { userId: 'user-3', name: 'Carol' },
+];
+
+function seededRandomInt(seed: number): RandomInt {
+  let state = seed >>> 0;
+  return (min, max) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return min + (state % (max - min));
+  };
+}
+
+function card(rank: Rank, suit: Suit = 'spades'): Card {
+  return { rank, suit };
+}
+
+function makePlayer(
+  userId: string,
+  cards: readonly Card[],
+  overrides: Partial<PlayerState> = {},
+): PlayerState {
+  const total = handTotal(cards);
+  const status = total > 21 ? 'bust' : isBlackjack(cards) ? 'blackjack' : 'playing';
+  return {
+    userId,
+    name: userId,
+    cards: [...cards],
+    total,
+    bet: BET,
+    status,
+    outcome: null,
+    net: 0,
+    ...overrides,
+  };
+}
+
+function makeDealer(cards: readonly Card[]): GameState['dealer'] {
+  return { cards: [...cards], total: handTotal(cards) };
+}
+
+function makeState(overrides: Partial<GameState> = {}): GameState {
+  return {
+    roomId: ROOM_ID,
+    round: 1,
+    phase: 'player_turns',
+    deck: [],
+    players: [],
+    dealer: { cards: [], total: 0 },
+    currentTurnUserId: null,
+    scoreboard: [],
+    rules: BLACKJACK_RULES,
+    ...overrides,
+  };
+}
+
+function playerById(state: GameState, userId: string): PlayerState {
+  const player = state.players.find((candidate) => candidate.userId === userId);
+  assert.ok(player, `missing player ${userId}`);
+  return player;
+}
+
+function expectEngineError(code: ErrorCode, action: () => unknown): void {
+  assert.throws(
+    action,
+    (error: unknown) => error instanceof BlackjackEngineError && error.code === code,
+  );
+}
+
+function dealContext(round = 1) {
+  return { roomId: ROOM_ID, round, scoreboard: [], rules: BLACKJACK_RULES };
+}
+
+test('createDeck builds one canonical 52-card deck', () => {
+  const deck = createDeck();
+  assert.equal(deck.length, 52);
+  assert.equal(new Set(deck.map((item) => `${item.suit}:${item.rank}`)).size, 52);
+  assert.deepEqual(
+    deck.map((item) => item.suit),
+    SUITS.flatMap((suit) => RANKS.map(() => suit)),
+  );
+  assert.deepEqual(
+    deck.map((item) => item.rank),
+    SUITS.flatMap(() => RANKS),
+  );
+});
+
+test('cardValue handles numbers, face cards, and aces', () => {
+  assert.equal(cardValue(card('2')), 2);
+  assert.equal(cardValue(card('9')), 9);
+  assert.equal(cardValue(card('10')), 10);
+  assert.equal(cardValue(card('J')), 10);
+  assert.equal(cardValue(card('Q')), 10);
+  assert.equal(cardValue(card('K')), 10);
+  assert.equal(cardValue(card('A')), 11);
+});
+
+test('handTotal lowers aces only as far as needed to stay at or below 21', () => {
+  assert.equal(handTotal([]), 0);
+  assert.equal(handTotal([card('A'), card('K')]), 21);
+  assert.equal(handTotal([card('A'), card('A'), card('9')]), 21);
+  assert.equal(handTotal([card('A'), card('A'), card('A'), card('9')]), 12);
+  assert.equal(handTotal([card('A'), card('A')]), 12);
+  assert.equal(handTotal([card('K'), card('Q'), card('J')]), 30);
+  assert.equal(handTotal([card('A'), card('K'), card('Q')]), 21);
+});
+
+test('isBlackjack requires exactly two cards totaling 21', () => {
+  assert.equal(isBlackjack([card('A'), card('K')]), true);
+  assert.equal(isBlackjack([card('10'), card('A')]), true);
+  assert.equal(isBlackjack([card('7'), card('7'), card('7')]), false);
+  assert.equal(isBlackjack([card('K'), card('Q')]), false);
+});
+
+test('shuffleDeck is deterministic for a seed and does not mutate its input', () => {
+  const deck = createDeck();
+  const original = [...deck];
+  const first = shuffleDeck(deck, seededRandomInt(42));
+  const second = shuffleDeck(deck, seededRandomInt(42));
+
+  assert.deepEqual(first, second);
+  assert.deepEqual(deck, original);
+  assert.notDeepEqual(first, deck);
+  assert.equal(first.length, 52);
+  assert.equal(new Set(first.map((item) => `${item.suit}:${item.rank}`)).size, 52);
+});
+
+test('dealRound deals two cards to every player and two to the dealer', () => {
+  const state = dealRound(PLAYERS, seededRandomInt(7), dealContext());
+  const firstPlaying = state.players.find((player) => player.status === 'playing');
+
+  assert.equal(state.roomId, ROOM_ID);
+  assert.equal(state.round, 1);
+  assert.deepEqual(
+    state.players.map((player) => player.userId),
+    PLAYERS.map((player) => player.userId),
+  );
+  assert.equal(state.players.length, 3);
+  for (const player of state.players) {
+    assert.equal(player.cards.length, 2);
+    assert.equal(player.total, handTotal(player.cards));
+    assert.equal(player.bet, BET);
+    assert.equal(player.outcome, null);
+    assert.equal(player.net, 0);
+  }
+  assert.equal(state.dealer.cards.length, 2);
+  assert.equal(state.dealer.total, handTotal(state.dealer.cards));
+  assert.equal(state.currentTurnUserId, firstPlaying?.userId ?? null);
+  if (state.currentTurnUserId !== null) {
+    assert.equal(state.phase, 'player_turns');
+    assert.equal(state.deck.length, 52 - 3 * 2 - 2);
+  } else {
+    // Every player had a natural blackjack, so the dealer already played and settled.
+    assert.equal(state.phase, 'settled');
+    assert.equal(state.currentTurnUserId, null);
+  }
+});
+
+test('dealRound is deterministic and preserves the scoreboard and rules', () => {
+  const scoreboard = [{ userId: 'user-1', name: 'Alice', score: 7 }];
+  const first = dealRound(PLAYERS, seededRandomInt(123), {
+    ...dealContext(4),
+    scoreboard,
+  });
+  const second = dealRound(PLAYERS, seededRandomInt(123), {
+    ...dealContext(4),
+    scoreboard,
+  });
+
+  assert.deepEqual(first, second);
+  assert.equal(first.round, 4);
+  assert.deepEqual(first.scoreboard, scoreboard);
+  assert.equal(first.rules, BLACKJACK_RULES);
+});
+
+test('dealRound rejects an empty player list', () => {
+  expectEngineError('ERR_BLACKJACK_NO_PLAYERS', () =>
+    dealRound([], seededRandomInt(1), dealContext()),
+  );
+});
+
+test('dealRound accepts 12 players with a reserve and rejects 13 with a table-full error', () => {
+  const players12 = Array.from({ length: MAX_ROUND_PLAYERS }, (_, index) => ({
+    userId: `user-${index}`,
+    name: `Player ${index}`,
+  }));
+  const state = dealRound(players12, seededRandomInt(7), dealContext());
+  assert.equal(state.players.length, MAX_ROUND_PLAYERS);
+  assert.equal(state.dealer.cards.length, 2);
+  assert.equal(state.deck.length, 52 - MAX_ROUND_PLAYERS * 2 - 2);
+  assert.ok(state.deck.length >= 26);
+
+  const players13 = Array.from({ length: MAX_ROUND_PLAYERS + 1 }, (_, index) => ({
+    userId: `user-${index}`,
+    name: `Player ${index}`,
+  }));
+  expectEngineError('ERR_BLACKJACK_TABLE_FULL', () =>
+    dealRound(players13, seededRandomInt(7), dealContext()),
+  );
+});
+
+test('a 12-player round can complete when every player stands', () => {
+  const players = Array.from({ length: MAX_ROUND_PLAYERS }, (_, index) => ({
+    userId: `stander-${index}`,
+    name: `Stander ${index}`,
+  }));
+  let state = dealRound(players, seededRandomInt(11), dealContext());
+  let guard = 0;
+  while (state.phase === 'player_turns') {
+    guard += 1;
+    assert.ok(guard <= MAX_ROUND_PLAYERS);
+    assert.ok(state.currentTurnUserId);
+    state = applyAction(state, state.currentTurnUserId, 'stand');
+  }
+  assert.equal(state.phase, 'settled');
+  assert.equal(state.players.length, MAX_ROUND_PLAYERS);
+  assert.equal(state.dealer.cards.length >= 2, true);
+});
+
+test('an exhausted deck raises a stable engine error', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('7')])],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [],
+    currentTurnUserId: 'user-1',
+  });
+  expectEngineError('ERR_BLACKJACK_DECK_EXHAUSTED', () => applyAction(state, 'user-1', 'hit'));
+});
+
+test('finishRound reports deck exhaustion while drawing for the dealer', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })],
+    dealer: makeDealer([card('10'), card('6')]),
+    deck: [],
+    currentTurnUserId: null,
+  });
+  expectEngineError('ERR_BLACKJACK_DECK_EXHAUSTED', () => finishRound(state));
+});
+
+test('toView hides the dealer hole card during player turns and never exposes the deck', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10', 'clubs'), card('7', 'diamonds')])],
+    dealer: makeDealer([card('9', 'spades'), card('Q', 'hearts')]),
+    currentTurnUserId: 'user-1',
+    deck: [card('4')],
+  });
+  const view = toView(state);
+
+  assert.equal(view.phase, 'player_turns');
+  assert.deepEqual(view.dealer, { cards: [card('9', 'spades')], total: 9, hidden: true });
+  assert.deepEqual(view.players, state.players);
+  assert.equal(view.currentTurnUserId, 'user-1');
+  assert.equal('deck' in view, false);
+  assert.ok(!JSON.stringify(view.dealer).includes('Q'));
+});
+
+test('toView reveals the full dealer hand after settlement and empties lobby hands', () => {
+  const settled = makeState({
+    phase: 'settled',
+    players: [
+      makePlayer('user-1', [card('10', 'clubs'), card('7', 'diamonds')], {
+        status: 'stood',
+        outcome: 'win',
+        net: 10,
+      }),
+    ],
+    dealer: makeDealer([card('9', 'spades'), card('Q', 'hearts')]),
+    currentTurnUserId: null,
+  });
+  const settledView = toView(settled);
+  assert.deepEqual(settledView.dealer, {
+    cards: [card('9', 'spades'), card('Q', 'hearts')],
+    total: 19,
+    hidden: false,
+  });
+  assert.equal(settledView.currentTurnUserId, null);
+
+  const lobby = makeState({
+    phase: 'lobby',
+    round: 0,
+    players: [makePlayer('user-1', [card('A'), card('K')])],
+    dealer: makeDealer([card('A'), card('K')]),
+    currentTurnUserId: 'user-1',
+  });
+  const lobbyView = toView(lobby);
+  assert.equal(lobbyView.phase, 'lobby');
+  assert.equal(lobbyView.round, 0);
+  assert.deepEqual(lobbyView.players, []);
+  assert.deepEqual(lobbyView.dealer, { cards: [], total: 0, hidden: false });
+  assert.equal(lobbyView.currentTurnUserId, null);
+});
+
+test('hit draws a card, keeps the turn below 21, and does not mutate the source state', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('5', 'clubs'), card('6', 'diamonds')]),
+      makePlayer('user-2', [card('10', 'clubs'), card('8', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('4', 'hearts')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const next = applyAction(state, 'user-1', 'hit');
+  const updated = playerById(next, 'user-1');
+
+  assert.equal(updated.cards.length, 3);
+  assert.equal(updated.total, 15);
+  assert.equal(updated.status, 'playing');
+  assert.equal(next.currentTurnUserId, 'user-1');
+  assert.equal(next.phase, 'player_turns');
+  assert.equal(next.deck.length, 0);
+  assert.equal(playerById(state, 'user-1').cards.length, 2);
+  assert.equal(state.deck.length, 1);
+});
+
+test('hit auto-stands on 21 and passes the turn', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('10', 'clubs'), card('5', 'diamonds')]),
+      makePlayer('user-2', [card('10', 'clubs'), card('8', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('6', 'hearts')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const next = applyAction(state, 'user-1', 'hit');
+  assert.equal(playerById(next, 'user-1').total, 21);
+  assert.equal(playerById(next, 'user-1').status, 'stood');
+  assert.equal(next.currentTurnUserId, 'user-2');
+});
+
+test('hit auto-stands on bust and passes the turn', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('10', 'clubs'), card('9', 'diamonds')]),
+      makePlayer('user-2', [card('10', 'clubs'), card('8', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('5', 'hearts')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const next = applyAction(state, 'user-1', 'hit');
+  assert.equal(playerById(next, 'user-1').total, 24);
+  assert.equal(playerById(next, 'user-1').status, 'bust');
+  assert.equal(next.currentTurnUserId, 'user-2');
+});
+
+test('stand advances the turn in room order and settles after the last player', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('10'), card('8')]), // 18
+      makePlayer('user-2', [card('10'), card('7')]), // 17
+      makePlayer('user-3', [card('10'), card('6')]), // 16
+    ],
+    dealer: makeDealer([card('10'), card('8')]), // 18
+    currentTurnUserId: 'user-1',
+  });
+
+  const afterFirst = applyAction(state, 'user-1', 'stand');
+  assert.equal(afterFirst.phase, 'player_turns');
+  assert.equal(playerById(afterFirst, 'user-1').status, 'stood');
+  assert.equal(afterFirst.currentTurnUserId, 'user-2');
+
+  const afterSecond = applyAction(afterFirst, 'user-2', 'stand');
+  assert.equal(afterSecond.phase, 'player_turns');
+  assert.equal(afterSecond.currentTurnUserId, 'user-3');
+
+  const settled = applyAction(afterSecond, 'user-3', 'stand');
+  assert.equal(settled.phase, 'settled');
+  assert.equal(settled.currentTurnUserId, null);
+  assert.equal(playerById(settled, 'user-1').outcome, 'push');
+  assert.equal(playerById(settled, 'user-2').outcome, 'lose');
+  assert.equal(playerById(settled, 'user-3').outcome, 'lose');
+});
+
+test('double raises the bet, draws one card, auto-stands, and pays 1:1 on the doubled stake', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('5', 'clubs'), card('5', 'diamonds')]),
+      makePlayer('user-2', [card('10', 'clubs'), card('8', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]), // 17
+    deck: [card('10', 'hearts')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const afterDouble = applyAction(state, 'user-1', 'double');
+  const doubled = playerById(afterDouble, 'user-1');
+  assert.equal(doubled.cards.length, 3);
+  assert.equal(doubled.total, 20);
+  assert.equal(doubled.bet, 20);
+  assert.equal(doubled.status, 'stood');
+  assert.equal(afterDouble.currentTurnUserId, 'user-2');
+
+  const settled = applyAction(afterDouble, 'user-2', 'stand');
+  assert.equal(playerById(settled, 'user-1').outcome, 'win');
+  assert.equal(playerById(settled, 'user-1').net, 20);
+});
+
+test('double bust loses the doubled stake', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('10', 'clubs'), card('9', 'diamonds')]),
+      makePlayer('user-2', [card('10', 'clubs'), card('8', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('8')]), // 18
+    deck: [card('5', 'hearts')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const afterDouble = applyAction(state, 'user-1', 'double');
+  assert.equal(playerById(afterDouble, 'user-1').status, 'bust');
+  assert.equal(playerById(afterDouble, 'user-1').bet, 20);
+  assert.equal(afterDouble.currentTurnUserId, 'user-2');
+
+  const settled = applyAction(afterDouble, 'user-2', 'stand');
+  assert.equal(playerById(settled, 'user-1').outcome, 'lose');
+  assert.equal(playerById(settled, 'user-1').net, -20);
+});
+
+test('double is rejected after a hit and on a natural blackjack', () => {
+  const afterHit = makeState({
+    players: [makePlayer('user-1', [card('5'), card('5'), card('2')])],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('10')],
+    currentTurnUserId: 'user-1',
+  });
+  expectEngineError('ERR_BLACKJACK_DOUBLE_NOT_ALLOWED', () =>
+    applyAction(afterHit, 'user-1', 'double'),
+  );
+
+  const natural = makeState({
+    players: [makePlayer('user-1', [card('A'), card('K')], { status: 'playing' })],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('10')],
+    currentTurnUserId: 'user-1',
+  });
+  expectEngineError('ERR_BLACKJACK_DOUBLE_NOT_ALLOWED', () =>
+    applyAction(natural, 'user-1', 'double'),
+  );
+});
+
+test('actions are rejected outside player turns, out of turn, and for unknown actions', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('7')])],
+    dealer: makeDealer([card('10'), card('7')]),
+    currentTurnUserId: 'user-1',
+  });
+
+  expectEngineError('ERR_BLACKJACK_WRONG_PHASE', () =>
+    applyAction({ ...state, phase: 'lobby' }, 'user-1', 'hit'),
+  );
+  expectEngineError('ERR_BLACKJACK_WRONG_PHASE', () =>
+    applyAction({ ...state, phase: 'settled' }, 'user-1', 'hit'),
+  );
+  expectEngineError('ERR_BLACKJACK_NOT_YOUR_TURN', () =>
+    applyAction({ ...state, currentTurnUserId: 'user-2' }, 'user-1', 'hit'),
+  );
+  expectEngineError('ERR_BLACKJACK_NOT_YOUR_TURN', () => applyAction(state, 'stranger', 'hit'));
+  expectEngineError('ERR_BLACKJACK_INVALID_ACTION', () =>
+    applyAction(state, 'user-1', 'fold' as BlackjackAction),
+  );
+  expectEngineError('ERR_BLACKJACK_INVALID_ACTION', () =>
+    applyAction(
+      { ...state, players: [makePlayer('user-1', [card('10'), card('7')], { status: 'stood' })] },
+      'user-1',
+      'hit',
+    ),
+  );
+});
+
+test('finishRound draws the dealer to 17 and stands on 17', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })], // 18
+    dealer: makeDealer([card('10'), card('5')]), // 15
+    deck: [card('2'), card('K')],
+    currentTurnUserId: null,
+  });
+
+  const result = finishRound(state);
+  assert.equal(result.state.phase, 'settled');
+  assert.deepEqual(
+    result.state.dealer.cards.map((item) => item.rank),
+    ['10', '5', '2'],
+  );
+  assert.equal(result.state.dealer.total, 17);
+  assert.equal(result.state.deck.length, 1);
+  assert.deepEqual(result.results, [{ userId: 'user-1', outcome: 'win', net: 10 }]);
+});
+
+test('finishRound stands on soft 17 and does not draw', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })], // 18
+    dealer: makeDealer([card('A'), card('6')]), // soft 17
+    deck: [card('K')],
+    currentTurnUserId: null,
+  });
+
+  const result = finishRound(state);
+  assert.equal(result.state.dealer.total, 17);
+  assert.equal(result.state.dealer.cards.length, 2);
+  assert.equal(result.state.deck.length, 1);
+  assert.deepEqual(result.results, [{ userId: 'user-1', outcome: 'win', net: 10 }]);
+});
+
+test('finishRound handles dealer bust and pays non-bust players', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('10'), card('7')], { status: 'stood' }), // 17
+      makePlayer('user-2', [card('10'), card('9'), card('5')], { status: 'bust' }), // 24
+    ],
+    dealer: makeDealer([card('10'), card('6')]), // 16
+    deck: [card('K')],
+    currentTurnUserId: null,
+  });
+
+  const result = finishRound(state);
+  assert.equal(result.state.dealer.total, 26);
+  assert.deepEqual(result.results, [
+    { userId: 'user-1', outcome: 'win', net: 10 },
+    { userId: 'user-2', outcome: 'lose', net: -10 },
+  ]);
+});
+
+test('finishRound settles win, lose, push, natural blackjack, and dealer blackjack', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('A'), card('K')], { status: 'blackjack' }), // natural
+      makePlayer('user-2', [card('10'), card('9')], { status: 'stood' }), // 19
+      makePlayer('user-3', [card('10'), card('7')], { status: 'stood' }), // 17
+      makePlayer('user-4', [card('10'), card('8'), card('5')], { status: 'bust' }), // 23
+    ],
+    dealer: makeDealer([card('10'), card('8')]), // 18
+    currentTurnUserId: null,
+  });
+
+  const result = finishRound(state);
+  assert.deepEqual(result.results, [
+    { userId: 'user-1', outcome: 'blackjack', net: 15 },
+    { userId: 'user-2', outcome: 'win', net: 10 },
+    { userId: 'user-3', outcome: 'lose', net: -10 },
+    { userId: 'user-4', outcome: 'lose', net: -10 },
+  ]);
+
+  const dealerBlackjack = makeState({
+    players: [
+      makePlayer('user-1', [card('A'), card('K')], { status: 'blackjack' }),
+      makePlayer('user-2', [card('10'), card('9')], { status: 'stood' }),
+      makePlayer('user-3', [card('10'), card('8'), card('5')], { status: 'bust' }),
+    ],
+    dealer: makeDealer([card('A'), card('K')]), // natural blackjack
+    currentTurnUserId: null,
+  });
+  assert.deepEqual(finishRound(dealerBlackjack).results, [
+    { userId: 'user-1', outcome: 'push', net: 0 },
+    { userId: 'user-2', outcome: 'lose', net: -10 },
+    { userId: 'user-3', outcome: 'lose', net: -10 },
+  ]);
+});
+
+test('finishRound leaves scoreboard accumulation to the service and is idempotent', () => {
+  const scoreboard = [{ userId: 'user-1', name: 'Alice', score: 5 }];
+  const state = makeState({
+    players: [makePlayer('user-1', [card('A'), card('K')], { status: 'blackjack' })],
+    dealer: makeDealer([card('10'), card('7')]),
+    scoreboard,
+    currentTurnUserId: null,
+  });
+
+  const result = finishRound(state);
+  assert.deepEqual(result.state.scoreboard, scoreboard);
+  assert.deepEqual(finishRound(result.state), result);
+});
+
+test('finishRound rejects lobby states and rounds with active players', () => {
+  expectEngineError('ERR_BLACKJACK_WRONG_PHASE', () => finishRound(makeState({ phase: 'lobby' })));
+  expectEngineError('ERR_BLACKJACK_WRONG_PHASE', () =>
+    finishRound(
+      makeState({
+        players: [makePlayer('user-1', [card('10'), card('7')])],
+        dealer: makeDealer([card('10'), card('7')]),
+        currentTurnUserId: 'user-1',
+      }),
+    ),
+  );
+});
+
+test('dealer stands on DEALER_STANDS_ON and the constant matches the rules', () => {
+  assert.equal(DEALER_STANDS_ON, 17);
+  assert.equal(BLACKJACK_RULES.dealerStandsOn, DEALER_STANDS_ON);
+  assert.equal(BLACKJACK_RULES.bet, BET);
+  assert.equal(BLACKJACK_RULES.doubleBet, 20);
+});

@@ -5,7 +5,8 @@
 - Node.js 26 LTS (npm входит в поставку; во всех проектах `engines.node: ^26.0.0`).
   `npm test` в `server/` запускает `node --test dist`, а на Node 24 и более старых версиях
   каталог не принимается как аргумент — команда падает, хотя код исправен. Проверяйте
-  `node --version`.
+  `node --version`. В Node 26 есть глобальные `WebSocket` и `fetch`, поэтому для сценария
+  проверки блекджека не нужны дополнительные пакеты.
 - Docker Desktop для PostgreSQL и Redis.
 
 Команды выполняются из корня репозитория, если не указано иное. Локальные `.env` создаются
@@ -81,11 +82,15 @@ npm run build   # typecheck + сборка в dist/
 ```
 
 - `server.proxy` и `preview.proxy` в `web/vite.config.ts` направляют `/api` на
-  `http://localhost:8080` (`changeOrigin: true`), поэтому в dev и preview CORS не нужен;
+  `http://localhost:8080` (`changeOrigin: true`, `ws: true`), поэтому в dev и preview CORS не
+  нужен, а WebSocket блекджека идёт через тот же прокси;
 - базовый URL API — `import.meta.env.VITE_API_URL ?? '/api/v1'`; CORS на сервере не настроен;
 - сессия: токен в `localStorage` (`cg.session-token`), восстановительный код не персистится;
 - язык: RU/EN на экранах входа, кода и дома; по умолчанию `cg.locale`, иначе
-  `navigator.language` (`en…` → EN, остальные → RU); выбор сохраняется в `cg.locale`.
+  `navigator.language` (`en…` → EN, остальные → RU); выбор сохраняется в `cg.locale`;
+- стол блекджека появляется в открытой комнате с `game: "blackjack"`; он сам открывает
+  WebSocket, переподключается с задержкой 1–30 с и закрывает соединение при выходе из
+  комнаты. Ошибки локализованы (RU/EN) по коду из кадра `error`.
 
 ## 4. Mobile
 
@@ -236,7 +241,283 @@ curl -s "$BASE/rooms/$ROOM" -H "authorization: Bearer $B"; echo        # 404
 rm -f /tmp/cg-*   # токены и invite-коды из временных файлов больше не нужны
 ```
 
-## 7. i18n и переключение языка
+## 7. Проверка блекджека через WebSocket и HTTP
+
+Сервер должен быть запущен, `/health` — 200. Нужны два пользователя: **A** — владелец
+комнаты, **B** — приглашённый. Сценарий печатает токены, `roomId` и карты в терминал: не
+копируйте их в issues, чаты и публичные логи. Временные файлы `/tmp/cg-bj-*` и
+`/tmp/cg-blackjack-check.mjs` удалите после проверки (команда в конце раздела).
+
+Драйвер использует глобальные `WebSocket` и `fetch` Node 26 — новые зависимости не нужны.
+Он подключает два сокета, авторизуется, начинает раунды и отправляет доступные действия
+(`hit`/`stand`/`double`), пока все три не будут проверены; карты случайны, поэтому точные
+суммы и порядок действий в выводе могут отличаться.
+
+```bash
+BASE=http://localhost:8080/api/v1
+WS=ws://localhost:8080/api/v1/blackjack/ws
+J='content-type: application/json'
+
+# 0. Два игрока: A — владелец комнаты, B — приглашённый
+curl -s -X POST "$BASE/auth/register" -H "$J" -d '{"name":"Блэкджек A"}' > /tmp/cg-bj-a.json
+curl -s -X POST "$BASE/auth/register" -H "$J" -d '{"name":"Блэкджек B"}' > /tmp/cg-bj-b.json
+A=$(node -e 'process.stdout.write(require("/tmp/cg-bj-a.json").sessionToken)')
+B=$(node -e 'process.stdout.write(require("/tmp/cg-bj-b.json").sessionToken)')
+
+# 1. Комната blackjack: A — owner с invite-кодом, B входит по коду
+curl -s -X POST "$BASE/rooms" -H "$J" -H "authorization: Bearer $A" \
+  -d '{"game":"blackjack"}' > /tmp/cg-bj-room.json
+ROOM=$(node -e 'process.stdout.write(require("/tmp/cg-bj-room.json").room.id)')
+CODE=$(node -e 'process.stdout.write(require("/tmp/cg-bj-room.json").room.inviteCode)')
+curl -s -X POST "$BASE/rooms/join" -H "$J" -H "authorization: Bearer $B" \
+  -d "{\"inviteCode\":\"$CODE\"}" > /dev/null
+
+# 2. HTTP-снимок до раунда: lobby, round=0, пустые руки и scoreboard
+curl -s "$BASE/rooms/$ROOM/blackjack" -H "authorization: Bearer $A"; echo
+
+# 3. Драйвер на Node 26: два WebSocket, auth, start_round, hit/stand/double и сверка с GET
+cat > /tmp/cg-blackjack-check.mjs <<'EOF'
+// Minimal blackjack smoke driver: uses Node 26 global WebSocket and fetch, no dependencies.
+const [httpBase, wsUrl, roomId, tokenA, tokenB] = process.argv.slice(2);
+
+function connect(token) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const client = {
+      ws,
+      userId: null,
+      state: null,
+      states: [],
+      cursor: 0,
+      waiters: [],
+      send(event) {
+        ws.send(JSON.stringify({ event, data: {} }));
+      },
+      waitState(predicate, timeoutMs = 8000) {
+        return new Promise((res, rej) => {
+          const check = () => {
+            while (client.cursor < client.states.length) {
+              const state = client.states[client.cursor++];
+              if (predicate(state)) {
+                cleanup();
+                res(state);
+                return;
+              }
+            }
+          };
+          const cleanup = () => {
+            clearTimeout(timer);
+            client.waiters = client.waiters.filter((waiter) => waiter !== check);
+          };
+          const timer = setTimeout(() => {
+            cleanup();
+            rej(new Error('state timeout'));
+          }, timeoutMs);
+          client.waiters.push(check);
+          check();
+        });
+      },
+      close() {
+        ws.close(1000);
+      },
+    };
+    ws.addEventListener('open', () =>
+      ws.send(JSON.stringify({ event: 'auth', data: { token, roomId } })),
+    );
+    ws.addEventListener('message', (event) => {
+      const frame = JSON.parse(event.data);
+      if (frame.type === 'auth_ok') client.userId = frame.data.userId;
+      if (frame.type === 'state') {
+        client.state = frame.data;
+        client.states.push(frame.data);
+        for (const waiter of [...client.waiters]) waiter();
+      }
+      if (frame.type === 'error') console.error('error frame:', frame.data.code, frame.data.message);
+    });
+    ws.addEventListener('error', () => reject(new Error('websocket error')));
+    ws.addEventListener('close', (event) => {
+      if (event.code !== 1000) console.error('socket closed:', event.code);
+    });
+    resolve(client);
+  });
+}
+
+const waitLobby = (client) => client.waitState((state) => state.phase === 'lobby' && state.round === 0);
+const a = await connect(tokenA);
+const b = await connect(tokenB);
+await Promise.all([waitLobby(a), waitLobby(b)]);
+console.log('auth ok: A=%s B=%s; both see lobby, round=0', a.userId, b.userId);
+
+const byUser = new Map([
+  [a.userId, a],
+  [b.userId, b],
+]);
+const used = new Set();
+
+function chooseAction(player) {
+  if (!used.has('hit') && player.cards.length === 2 && player.total <= 11) return 'hit';
+  if (!used.has('double') && player.cards.length === 2 && player.total < 21) return 'double';
+  return 'stand';
+}
+
+async function playRound() {
+  while (a.state.phase === 'player_turns') {
+    const state = a.state;
+    const player = state.players.find((candidate) => candidate.userId === state.currentTurnUserId);
+    const action = chooseAction(player);
+    used.add(action);
+    console.log(
+      'round %d: %s total=%d bet=%d -> %s',
+      state.round,
+      player.name,
+      player.total,
+      player.bet,
+      action,
+    );
+    const next = a.waitState(
+      (current) =>
+        current.phase !== 'player_turns' ||
+        current.currentTurnUserId !== player.userId ||
+        current.players.find((candidate) => candidate.userId === player.userId)?.cards.length !==
+          player.cards.length,
+    );
+    byUser.get(player.userId).send(action);
+    await next;
+  }
+}
+
+for (let attempt = 0; attempt < 5 && used.size < 3; attempt += 1) {
+  const { phase } = a.state;
+  if (phase === 'lobby' || phase === 'settled') {
+    const started = a.waitState(
+      (state) => state.phase === 'player_turns' || state.phase === 'settled',
+    );
+    a.send('start_round');
+    await started;
+  }
+  await playRound();
+}
+
+const finalState = a.state;
+console.log(
+  'final: round=%d phase=%s dealer.hidden=%s dealer.total=%d',
+  finalState.round,
+  finalState.phase,
+  finalState.dealer.hidden,
+  finalState.dealer.total,
+);
+console.log('actions used:', [...used].join(','));
+for (const player of finalState.players) {
+  console.log('player %s outcome=%s net=%d', player.name, player.outcome, player.net);
+}
+console.log(
+  'scoreboard:',
+  finalState.scoreboard.map((entry) => `${entry.name}=${entry.score}`).join(', '),
+);
+
+const response = await fetch(`${httpBase}/rooms/${roomId}/blackjack`, {
+  headers: { authorization: `Bearer ${tokenA}` },
+});
+const snapshot = await response.json();
+console.log(
+  'GET /rooms/:id/blackjack -> %d, snapshot matches last WS state: %s',
+  response.status,
+  JSON.stringify(snapshot.game) === JSON.stringify(finalState),
+);
+if (used.size < 3) process.exitCode = 1;
+
+a.close();
+b.close();
+EOF
+
+node /tmp/cg-blackjack-check.mjs "$BASE" "$WS" "$ROOM" "$A" "$B"
+
+# 4. Состояние раунда в Redis: ключ комнаты, TTL 24 ч, JSON с колодой и scoreboard
+KEY="cg:blackjack:game:$ROOM"
+docker compose -f infra/docker-compose.yml exec -T redis redis-cli --scan --pattern "$KEY"
+docker compose -f infra/docker-compose.yml exec -T redis redis-cli TTL "$KEY"     # 0 < TTL <= 86400
+docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
+  node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const g=JSON.parse(s);console.log("round",g.round,"phase",g.phase,"deck",g.deck.length,"scoreboard",JSON.stringify(g.scoreboard))})'
+```
+
+Что должно быть в ответах:
+
+- `GET /rooms/:id/blackjack` до старта — `200` и `{"game":{"round":0,"phase":"lobby",
+  "players":[],"dealer":{"cards":[],"total":0,"hidden":false},"scoreboard":[],...}}`;
+- оба сокета получают `{"type":"auth_ok","data":{"userId":"..."}}`, затем `state` с одинаковым
+  `GameView` для всей комнаты;
+- после `start_round` — `phase: "player_turns"`, у каждого игрока две карты, в
+  `dealer.cards` ровно одна открытая карта и `dealer.hidden: true` (закрытой карты в JSON нет);
+- `hit`/`stand`/`double` принимаются только в свой ход; `double` увеличивает `bet` до 20,
+  даёт одну карту и сразу завершает ход; на 21 и переборе ход завершается автоматически;
+- после последнего действия — `phase: "settled"`, `dealer.hidden: false` со всеми картами,
+  у игроков заполнены `outcome` и `net`, scoreboard содержит суммы (может быть отрицательной);
+- последний `state` по WebSocket совпадает с `GET /rooms/:id/blackjack` — драйвер печатает
+  `snapshot matches last WS state: true`;
+- драйвер печатает `actions used:` со всеми тремя действиями (порядок зависит от карт; если
+  оба игрока получили блэкджек, раунд завершается без действий, и драйвер начинает следующий);
+- ключ Redis существует, `TTL` положительный и не больше `86400`, а JSON содержит `deck` и
+  закрытую карту дилера; токенов, сессий и recovery-кодов в значении нет.
+
+Дополнительные проверки после основного сценария:
+
+- **Отзыв доступа.** При успешном `POST /rooms/:id/leave` или
+  `DELETE /rooms/:id/members/:userId` сервер отправляет затронутому сокету кадр
+  `error` с `ERR_ROOM_NOT_FOUND` и закрывает его кодом `4401`; `DELETE /rooms/:id` закрывает
+  все сокеты комнаты. Остальные сокеты продолжают получать `state`.
+- **Лимит стола.** При 13 подключённых участниках `start_round` возвращает
+  `ERR_BLACKJACK_TABLE_FULL` (не `1011`); 12 игроков раздаются, 26 карт остаются резервом.
+  При 12 игроках добор дилера обычно укладывается в этот резерв. Если резерв всё же исчерпан
+  (защитный редкий сценарий), приходит `ERR_BLACKJACK_DECK_EXHAUSTED`, сервер не закрывает
+  сокет generic-кодом `1011`; раунд при этом остаётся в `player_turns`, `start_round`
+  недоступен, а восстановление возможно только через истечение TTL (24 ч) или рестарт Redis
+  (состояние сбрасывается в `lobby`). Рестарт сервера состояние сохраняет и сам по себе не
+  помогает.
+- **Повреждённый Redis.** Если подменить значение ключа на JSON с `players: [null]`,
+  `GET /rooms/:id/blackjack` вернёт `lobby`, а не невалидный `GameView`; следующая запись
+  перезапишет ключ.
+- **Остановка сервера.** При `SIGTERM`/`Ctrl+C` WebSocket закрывается кодом `1001`
+  (`Going Away`).
+
+Пример вывода (карты и исходы случайны, суммы будут другими):
+
+```text
+round 1: Блэкджек A total=18 bet=10 -> double
+round 1: Блэкджек B total=19 bet=10 -> stand
+round 2: Блэкджек A total=9 bet=10 -> hit
+round 2: Блэкджек A total=13 bet=10 -> stand
+final: round=2 phase=settled dealer.hidden=false dealer.total=20
+actions used: double,stand,hit
+player Блэкджек A outcome=win net=20
+player Блэкджек B outcome=lose net=-10
+scoreboard: Блэкджек A=20, Блэкджек B=-10
+GET /rooms/:id/blackjack -> 200, snapshot matches last WS state: true
+```
+
+### Рестарт сервера и сохранение состояния
+
+Остановите процесс сервера (`Ctrl+C` в терминале с `npm run dev` или `npm run start`) и
+запустите его снова той же командой — Redis не перезапускайте. Дождитесь `GET /health` → 200
+и повторите `GET /rooms/:id/blackjack` с токеном A:
+
+```bash
+curl -s "$BASE/rooms/$ROOM/blackjack" -H "authorization: Bearer $A" |
+  node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const g=JSON.parse(s).game;console.log("round",g.round,"phase",g.phase,"scoreboard",JSON.stringify(g.scoreboard))})'
+```
+
+Ответ должен сохранить `round`, `phase` и `scoreboard` — состояние и счёт переживают рестарт
+сервера, потому что лежат в Redis. `GET` не меняет состояние и не продлевает TTL. Если
+остановить сервер в фазе `player_turns`, то после переподключения WebSocket отключённый игрок
+в свой ход будет авто-стоять (см. `docs/blackjack.md`). Рестарт Redis или истечение TTL
+(24 часа) удаляет состояние: следующая загрузка вернёт свежий `lobby` с `round: 0`.
+
+После проверки удалите временные файлы с токенами и `roomId`:
+
+```bash
+rm -f /tmp/cg-bj-* /tmp/cg-blackjack-check.mjs
+```
+
+## 8. i18n и переключение языка
 
 - словари: `web/src/i18n/locales/ru.ts` (источник ключей, `as const`) и `en.ts`
   (`Record<MessageKey, string>`); в mobile — `mobile/src/i18n/locales/`;
@@ -249,7 +530,7 @@ rm -f /tmp/cg-*   # токены и invite-коды из временных фа
 - ошибки API локализуются по `code`/HTTP-статусу; технический английский `message` сервера
   пользователю не показывается.
 
-## 8. Проверки
+## 9. Проверки
 
 ```bash
 # Node 26 обязателен; если в PATH другая версия (например, через nvm) — добавьте нужную
@@ -260,21 +541,22 @@ node --version   # v26.x
 cd server && npm run typecheck && npm run lint && npm run build && npm test && npm run db:generate
 
 # web: типы, стиль и production-сборка
-cd web && npm run typecheck && npm run lint && npm run build
+cd ../web && npm run typecheck && npm run lint && npm run build
 
 # mobile: типы и стиль (сборку и эмулятор в песочнице не запускаем)
-cd mobile && npm run typecheck && npm run lint
+cd ../mobile && npm run typecheck && npm run lint
 ```
 
 `npm run db:generate` в конце проверки server должен ответить «No schema changes» — значит,
-схема и миграции в `server/drizzle/` согласованы. Команды выше проверяют и комнаты: у
-server есть unit-тесты прав, invite-кодов и сериализации, web/mobile собираются с новыми
-экранами.
+схема и миграции в `server/drizzle/` согласованы. Команды выше проверяют и комнаты, и
+блекджек: у server есть unit-тесты движка, прав, invite-кодов, Redis-store и сериализации,
+web/mobile собираются с новыми экранами.
 
 Браузерные клики, визуальная проверка и переключение языка в реальном браузере/эмуляторе
 автоматизацией не покрыты — проверяются вручную против запущенного dev-сервера. Экраны
-комнат (создание, вход по коду, исключение, выход, удаление) тоже проверяются вручную;
-автоматически подтверждаются только API-сценарий из раздела 6, typecheck и lint.
+комнат (создание, вход по коду, исключение, выход, удаление) и стол блекджека тоже
+проверяются вручную; автоматически подтверждаются API- и WebSocket-сценарии из разделов 6 и
+7, typecheck и lint.
 
 ## Известные ограничения
 
@@ -282,11 +564,16 @@ server есть unit-тесты прав, invite-кодов и сериализ�
 - CORS не настроен: web работает через Vite-прокси, mobile обращается к API напрямую;
 - мобильная сессия и выбранный язык не персистятся (нужны AsyncStorage/SecureStore);
 - нет клиентских автотестов UI и браузерного/эмуляторного e2e;
-- комнаты с выбором игры есть, но игровых экранов стола и игровой логики нет — раздача,
-  ставки и правила не реализованы;
+- блекджек рассчитан на один инстанс сервера: presence и per-room lock хранятся в памяти,
+  несколько инстансов не поддерживаются; mobile вне scope — стол есть только в web;
+- у блекджека нет баланса, депозитов и денежных операций — только scoreboard; нет split,
+  insurance и surrender; состояние и scoreboard живут в Redis не дольше TTL 24 ч, рестарт
+  Redis или истечение TTL начинает игру заново с `lobby` (рестарт сервера состояние сохраняет);
+- нет grace-периода на переподключение: отключение в свой ход сразу авто-стоит игрока;
+- дурак и Texas Hold'em: игрового стола нет — доступны только комнаты;
 - нет передачи владения комнатой и выхода владельца: владелец может только удалить комнату;
-- нет realtime-обновлений состава комнаты: исключённый или вышедший участник получает `404`
-  при следующем запросе, остальные видят изменения после перезапроса;
+- состав комнаты обновляется не realtime: после leave/kick сокеты отозваны, но остальные
+  участники видят новый состав после перезапроса; realtime есть только у стола блекджека;
 - восстановительный код показывается один раз; без кода доступ не восстановить.
 
 ## Остановка
@@ -312,6 +599,14 @@ npm run infra:down
 | API отвечает `403 ERR_ROOM_FORBIDDEN` | действие доступно только владельцу комнаты: удаление комнаты и исключение участника |
 | API отвечает `409 ERR_ALREADY_MEMBER` | пользователь уже состоит в комнате; повторный вход по тому же коду не нужен |
 | invited не видит invite-код | так и задумано: `inviteCode: null` у всех, кроме владельца; код приходит в ответе на создание комнаты и в `GET /api/v1/rooms/:id` под токеном владельца |
+| `GET /rooms/:id/blackjack` отвечает `409 ERR_BLACKJACK_NOT_BLACKJACK` | комната существует, но её `game` — не `blackjack`; стол есть только у комнат blackjack |
+| `GET /rooms/:id/blackjack` или `/health` отвечают `503` | Redis недоступен; проверьте `npm run infra:ps` и `npm run infra:logs`; WebSocket в этом случае закрывается кодом `1011` |
+| WebSocket блекджека закрывается с кодом `4401` | не прошла авторизация (невалидный/просроченный токен, чужая комната, игра не blackjack или не отправлен `auth` за 10 с) либо доступ отозван после leave/kick/delete; причина — в кадре `error` (`ERR_UNAUTHORIZED`, `ERR_ROOM_NOT_FOUND`, `ERR_BLACKJACK_NOT_BLACKJACK`) |
+| WebSocket присылает `ERR_BLACKJACK_NOT_YOUR_TURN` / `ERR_BLACKJACK_WRONG_PHASE` | действие отправлено не в свой ход или не в `player_turns`; ход показывает `currentTurnUserId` в `GameView` |
+| WebSocket присылает `ERR_BLACKJACK_TABLE_FULL` | в комнате больше 12 подключённых игроков; начните раунд с меньшим составом |
+| WebSocket присылает `ERR_BLACKJACK_DECK_EXHAUSTED` | защитный редкий сценарий: резерв колоды исчерпан (до 26 карт при полном столе из 12 игроков). Раунд остаётся в `player_turns`, `start_round` недоступен; восстановление — только истечение TTL (24 ч) или рестарт Redis (сброс в `lobby`). Рестарт сервера state сохраняет и не помогает |
+| WebSocket присылает `ERR_BLACKJACK_DOUBLE_NOT_ALLOWED` | `double` доступен только на первых двух картах, не на блэкджеке и только в статусе `playing` |
+| после паузы блекджек начался заново с `lobby` | истёк TTL состояния (24 ч) или перезапускался Redis без персистентности — scoreboard потерян; это ожидаемо |
 | `npm test` падает с `test at dist` / `MODULE_NOT_FOUND` | запущен Node 24; проект требует Node 26 (`node --version`) |
 | API отвечает `401 ERR_INVALID_RECOVERY_CODE` | код неверный или не существует; регистр, дефисы и пробелы не важны, `O`→`0`, `I`/`L`→`1` |
 | API отвечает `400 ERR_VALIDATION` | имя пустое или длиннее 32 символов; код пустой или длиннее 64 символов |

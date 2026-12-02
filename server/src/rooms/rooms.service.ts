@@ -10,6 +10,7 @@ import type { AuthUser } from '../auth/auth.types.js';
 import { type Database, DB } from '../infra/db/db.module.js';
 import { roomMembers, rooms, users } from '../infra/db/schema.js';
 import { formatInviteCode, generateInviteCode, normalizeInviteCode } from './invite-code.js';
+import { RoomEventsService } from './room-events.service.js';
 import { deleteDenial, kickDenial, leaveDenial, type RoomActionError } from './room-permissions.js';
 import type { CreateRoomBody, JoinRoomBody } from './rooms.schemas.js';
 import type {
@@ -104,7 +105,10 @@ export function toRoomSummary(
  */
 @Injectable()
 export class RoomsService {
-  constructor(@Inject(DB) private readonly db: Database) {}
+  constructor(
+    @Inject(DB) private readonly db: Database,
+    private readonly roomEvents: RoomEventsService,
+  ) {}
 
   /** Creates the room and its owner membership in one transaction. */
   async create(user: AuthUser, input: CreateRoomBody): Promise<RoomResult> {
@@ -201,6 +205,8 @@ export class RoomsService {
     await this.db
       .delete(roomMembers)
       .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, user.id)));
+
+    this.roomEvents.emit({ type: 'member_removed', roomId, userId: user.id });
   }
 
   /** Deletes the room and, by cascade, all of its memberships; owner only. */
@@ -213,6 +219,8 @@ export class RoomsService {
     throwIfDenied(deleteDenial(role));
 
     await this.db.delete(rooms).where(eq(rooms.id, roomId));
+
+    this.roomEvents.emit({ type: 'room_deleted', roomId });
   }
 
   /** Removes another member from the room; owner only, and never the owner themself. */
@@ -228,6 +236,8 @@ export class RoomsService {
     await this.db
       .delete(roomMembers)
       .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, targetUserId)));
+
+    this.roomEvents.emit({ type: 'member_removed', roomId, userId: targetUserId });
   }
 
   private async insertRoom(

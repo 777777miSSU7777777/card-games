@@ -22,7 +22,11 @@ export const REDIS = Symbol('REDIS');
           maxRetriesPerRequest: 1,
           enableOfflineQueue: false,
         });
-        client.on('error', (error: Error) => logger.error(error, 'Redis client error'));
+        client.on('error', (error: Error) => {
+          const code = (error as { code?: unknown }).code;
+          const detail = error.message || (typeof code === 'string' ? code : 'unknown error');
+          logger.error(`Redis client error: ${detail}`, 'RedisModule');
+        });
         return client;
       },
     },
