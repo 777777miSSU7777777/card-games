@@ -20,7 +20,6 @@ import type {
   DealerPlayerView,
   DealerState,
   GameView,
-  HandOutcome,
   HandSelection,
   HandState,
   Phase,
@@ -71,20 +70,6 @@ const PLAYER_STATUS_COLORS: Record<PlayerStatus, string> = {
   playing: 'blue',
   stood: 'gray',
   bust: 'red',
-  blackjack: 'yellow',
-};
-
-const OUTCOME_LABEL_KEYS: Record<HandOutcome, MessageKey> = {
-  win: 'blackjack.outcome.win',
-  lose: 'blackjack.outcome.lose',
-  push: 'blackjack.outcome.push',
-  blackjack: 'blackjack.outcome.blackjack',
-};
-
-const OUTCOME_COLORS: Record<HandOutcome, string> = {
-  win: 'green',
-  lose: 'red',
-  push: 'gray',
   blackjack: 'yellow',
 };
 
@@ -295,6 +280,77 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     void dispatch(refreshRoom(roomId));
   };
 
+  const actionBar = (
+    <div className="blackjack-table__actionbar">
+      <span className="blackjack-table__action-label">{t('blackjack.actions')}</span>
+      <Group role="group" aria-label={t('blackjack.actions')} gap="sm" wrap="wrap" justify="center">
+        <Button onClick={() => send({ event: 'start_round', data: {} })} disabled={!canStartRound}>
+          {t('blackjack.action.startRound')}
+        </Button>
+
+        {betweenRounds && !isDealerPlayer ? (
+          <Text size="sm" className="bj-muted" w="100%">
+            {t('blackjack.start.dealerOnly')}
+          </Text>
+        ) : null}
+
+        {dealerTurn ? (
+          isDealerPlayer ? (
+            <>
+              <Text size="sm" className="bj-muted" w="100%">
+                {t('blackjack.dealer.soft17Hint')}
+              </Text>
+              <Button
+                variant="light"
+                onClick={() => sendDealerAction('dealer_hit')}
+                disabled={!canDealerHit}
+              >
+                {t('blackjack.action.dealerHit')}
+              </Button>
+              <Button variant="light" color="gray" onClick={() => sendDealerAction('dealer_stand')}>
+                {t('blackjack.action.dealerStand')}
+              </Button>
+            </>
+          ) : (
+            <Text size="sm" className="bj-muted">
+              {t('blackjack.dealer.waitingForDealer')}
+            </Text>
+          )
+        ) : isDealerPlayer ? null : (
+          <>
+            <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
+              {t('blackjack.action.hit')}
+            </Button>
+            <Button
+              variant="light"
+              color="gray"
+              onClick={() => sendAction('stand')}
+              disabled={!isMyTurn}
+            >
+              {t('blackjack.action.stand')}
+            </Button>
+            <Button
+              variant="light"
+              color="yellow"
+              onClick={() => sendAction('double')}
+              disabled={!canDouble}
+            >
+              {t('blackjack.action.double')}
+            </Button>
+            <Button
+              variant="light"
+              color="grape"
+              onClick={() => sendAction('split')}
+              disabled={!canSplit}
+            >
+              {t('blackjack.action.split')}
+            </Button>
+          </>
+        )}
+      </Group>
+    </div>
+  );
+
   return (
     <Paper
       component="section"
@@ -396,6 +452,9 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
                   </div>
                 )}
               </section>
+
+              <MyHandPeek player={currentPlayer} />
+              {actionBar}
             </>
           )}
         </div>
@@ -407,82 +466,6 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
             ) : isSpectator ? (
               <Alert color="blue">{t('blackjack.spectator')}</Alert>
             ) : null}
-
-            <div className="blackjack-table__actionbar">
-              <span className="blackjack-table__action-label">{t('blackjack.actions')}</span>
-              <Group role="group" aria-label={t('blackjack.actions')} gap="sm" wrap="wrap">
-                <Button
-                  onClick={() => send({ event: 'start_round', data: {} })}
-                  disabled={!canStartRound}
-                >
-                  {t('blackjack.action.startRound')}
-                </Button>
-
-                {betweenRounds && !isDealerPlayer ? (
-                  <Text size="sm" c="dimmed" w="100%">
-                    {t('blackjack.start.dealerOnly')}
-                  </Text>
-                ) : null}
-
-                {dealerTurn ? (
-                  isDealerPlayer ? (
-                    <>
-                      <Text size="sm" c="dimmed" w="100%">
-                        {t('blackjack.dealer.soft17Hint')}
-                      </Text>
-                      <Button
-                        variant="light"
-                        onClick={() => sendDealerAction('dealer_hit')}
-                        disabled={!canDealerHit}
-                      >
-                        {t('blackjack.action.dealerHit')}
-                      </Button>
-                      <Button
-                        variant="light"
-                        color="gray"
-                        onClick={() => sendDealerAction('dealer_stand')}
-                      >
-                        {t('blackjack.action.dealerStand')}
-                      </Button>
-                    </>
-                  ) : (
-                    <Text size="sm" c="dimmed">
-                      {t('blackjack.dealer.waitingForDealer')}
-                    </Text>
-                  )
-                ) : isDealerPlayer ? null : (
-                  <>
-                    <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
-                      {t('blackjack.action.hit')}
-                    </Button>
-                    <Button
-                      variant="light"
-                      color="gray"
-                      onClick={() => sendAction('stand')}
-                      disabled={!isMyTurn}
-                    >
-                      {t('blackjack.action.stand')}
-                    </Button>
-                    <Button
-                      variant="light"
-                      color="yellow"
-                      onClick={() => sendAction('double')}
-                      disabled={!canDouble}
-                    >
-                      {t('blackjack.action.double')}
-                    </Button>
-                    <Button
-                      variant="light"
-                      color="grape"
-                      onClick={() => sendAction('split')}
-                      disabled={!canSplit}
-                    >
-                      {t('blackjack.action.split')}
-                    </Button>
-                  </>
-                )}
-              </Group>
-            </div>
 
             <div className="blackjack-table__panels">
               <ReadinessSection
@@ -923,13 +906,14 @@ interface PlayerArticleProps {
 function PlayerArticle({ player, isCurrentUser, activeHandIndex }: PlayerArticleProps) {
   const { t } = useTranslation();
   const hasMultipleHands = player.hands.length > 1;
-  const isActingSeat = activeHandIndex !== null;
 
   return (
-    <article className={`bj-seat${isActingSeat ? ' is-active' : ''}`} aria-label={player.name}>
+    <article className="bj-seat" aria-label={player.name}>
       <div className="bj-seat__head">
         <div className="bj-seat__identity">
-          <Text fw={700}>{player.name}</Text>
+          <Text fw={700} size="sm">
+            {player.name}
+          </Text>
           {isCurrentUser ? (
             <Badge size="xs" variant="light">
               {t('room.member.you')}
@@ -937,13 +921,8 @@ function PlayerArticle({ player, isCurrentUser, activeHandIndex }: PlayerArticle
           ) : null}
         </div>
         <div className="bj-seat__badges">
-          {isActingSeat ? (
-            <Badge color="blue" size="sm" className="bj-turn-badge">
-              {t('blackjack.turn')}
-            </Badge>
-          ) : null}
           {hasMultipleHands ? (
-            <Badge size="sm" variant="light">
+            <Badge size="xs" variant="light">
               {t('blackjack.hands.count', {
                 count: player.hands.length,
               })}
@@ -989,42 +968,61 @@ function HandArticle({ hand, playerName, handIndex, handCount, isActive }: HandA
       : t('blackjack.cards.player', { name: playerName });
 
   return (
-    <div className={`bj-hand${isActive ? ' is-active' : ''}`}>
+    <div className="bj-hand">
       <div className="bj-hand__head">
-        <div className="bj-hand__label">
-          {handCount > 1 ? (
-            <Text size="xs" fw={700} className="bj-muted">
-              {t('blackjack.hand.label', { index: handIndex + 1, total: handCount })}
-            </Text>
-          ) : null}
-          {isActive ? (
-            <Badge color="blue" size="xs" className="bj-turn-badge">
-              {t('blackjack.turn')}
-            </Badge>
-          ) : null}
-        </div>
-        <Badge color={PLAYER_STATUS_COLORS[hand.status]} size="sm" variant="light">
-          {t(PLAYER_STATUS_LABEL_KEYS[hand.status])}
-        </Badge>
+        {handCount > 1 ? (
+          <Text size="xs" fw={700} className="bj-muted">
+            {t('blackjack.hand.label', { index: handIndex + 1, total: handCount })}
+          </Text>
+        ) : null}
+        <span className="bj-hand__total">{hand.total}</span>
       </div>
 
       <CardRow cards={hand.cards} label={cardsLabel} />
 
-      <div className="bj-hand__stats">
-        <span>{t('blackjack.total', { total: hand.total })}</span>
-        <span>{t('blackjack.bet', { bet: hand.bet })}</span>
-      </div>
+      <span className="bj-hand__bet">{t('blackjack.bet', { bet: hand.bet })}</span>
 
-      {hand.outcome !== null ? (
-        <div className="bj-hand__outcome">
-          <Badge color={OUTCOME_COLORS[hand.outcome]} size="sm">
-            {t(OUTCOME_LABEL_KEYS[hand.outcome])}
+      <div className="bj-hand__chips">
+        {isActive ? (
+          <Badge color="blue" size="xs" variant="light">
+            {t('blackjack.turn')}
           </Badge>
-          <Text size="sm" fw={700} c={hand.net > 0 ? 'green.3' : hand.net < 0 ? 'red.3' : 'gray.3'}>
-            {t('blackjack.roundScore', { net: formatSigned(hand.net) })}
-          </Text>
-        </div>
-      ) : null}
+        ) : null}
+        <Badge color={PLAYER_STATUS_COLORS[hand.status]} size="xs" variant="light">
+          {t(PLAYER_STATUS_LABEL_KEYS[hand.status])}
+        </Badge>
+      </div>
+    </div>
+  );
+}
+
+interface MyHandPeekProps {
+  readonly player: PlayerState | null;
+}
+
+/** Cards-only duplicate of the current player's hands above the action bar. */
+function MyHandPeek({ player }: MyHandPeekProps) {
+  const { t } = useTranslation();
+
+  if (player === null || player.hands.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="blackjack-table__my-hand" aria-hidden="true">
+      {player.hands.map((hand, handIndex) => {
+        const firstCard = hand.cards[0];
+        return (
+          <CardRow
+            key={
+              firstCard === undefined ? `hand-${handIndex}` : `${firstCard.suit}-${firstCard.rank}`
+            }
+            cards={hand.cards}
+            label={t('blackjack.cards.player', { name: player.name })}
+            variant="peek"
+          />
+        );
+      })}
     </div>
   );
 }
@@ -1033,7 +1031,7 @@ interface CardRowProps {
   readonly cards: readonly Card[];
   readonly label: string;
   readonly hidden?: boolean;
-  readonly variant?: 'dealer' | 'player';
+  readonly variant?: 'dealer' | 'player' | 'peek';
 }
 
 function CardRow({ cards, label, hidden = false, variant = 'player' }: CardRowProps) {

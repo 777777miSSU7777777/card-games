@@ -144,11 +144,6 @@ export const en: Record<MessageKey, string> = {
   'blackjack.status.bust': 'Bust',
   'blackjack.status.blackjack': 'Blackjack',
   'blackjack.turn': 'Turn',
-  'blackjack.outcome.win': 'Win',
-  'blackjack.outcome.lose': 'Loss',
-  'blackjack.outcome.push': 'Push',
-  'blackjack.outcome.blackjack': 'Blackjack',
-  'blackjack.roundScore': 'Round score: {{net}}',
   'blackjack.spectator':
     'You joined after the round started and are watching. You can play from the next round.',
   'blackjack.sittingOut':

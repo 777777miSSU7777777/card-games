@@ -142,11 +142,6 @@ export const ru = {
   'blackjack.status.bust': 'Перебор',
   'blackjack.status.blackjack': 'Блэкджек',
   'blackjack.turn': 'Ходит',
-  'blackjack.outcome.win': 'Победа',
-  'blackjack.outcome.lose': 'Поражение',
-  'blackjack.outcome.push': 'Ничья',
-  'blackjack.outcome.blackjack': 'Блэкджек',
-  'blackjack.roundScore': 'За раунд: {{net}}',
   'blackjack.spectator':
     'Вы присоединились после старта раунда и наблюдаете. Играть можно со следующего раунда.',
   'blackjack.sittingOut': 'Вы пропускаете этот раунд. Выберите число рук перед следующим.',
