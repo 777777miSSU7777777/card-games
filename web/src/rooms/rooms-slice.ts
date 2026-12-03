@@ -94,6 +94,24 @@ export const openRoom = createAsyncThunk<Room, string, { rejectValue: RoomError 
   },
 );
 
+/**
+ * Reloads the selected room in the background, e.g. after another user joined it.
+ *
+ * Unlike `openRoom`, a refresh does not set `actionPending` and does not surface errors:
+ * membership changes are discovered on the next refresh, and a transient failure must not
+ * interrupt an open game.
+ */
+export const refreshRoom = createAsyncThunk<Room, string, { rejectValue: RoomError }>(
+  'rooms/refresh',
+  async (roomId, { rejectWithValue }) => {
+    try {
+      return await getRoomRequest(requireToken(), roomId);
+    } catch (error) {
+      return rejectWithValue(toRoomError(error));
+    }
+  },
+);
+
 /** Creates a room and opens it. */
 export const createRoom = createAsyncThunk<Room, Game, { rejectValue: RoomError }>(
   'rooms/create',
@@ -202,6 +220,14 @@ export const roomsSlice = createSlice({
         if (isRoomNotFound(action.payload)) {
           removeRoomSummary(state.rooms, action.meta.arg);
         }
+      })
+      .addCase(refreshRoom.fulfilled, (state, action) => {
+        // The user may have left the room while the request was in flight.
+        if (state.selectedRoom?.id !== action.payload.id) {
+          return;
+        }
+        state.selectedRoom = action.payload;
+        upsertRoomSummary(state.rooms, action.payload);
       })
       .addCase(createRoom.pending, (state) => {
         state.actionPending = 'create';

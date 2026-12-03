@@ -29,6 +29,7 @@ import type {
 import type { RoomMember } from '../api/rooms-api.js';
 import { type MessageKey, translateError } from '../i18n/i18n.js';
 import { useTranslation } from '../i18n/use-translation.js';
+import { refreshRoom } from '../rooms/rooms-slice.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
 import {
   connectionChanged,
@@ -148,6 +149,12 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
       },
       onState: (state) => {
         dispatch(gameReceived(state));
+        // A newly connected member makes the server broadcast a fresh state to everyone.
+        // Reload the room in those phases where the dealer can be selected, so the owner's
+        // dealer list picks up members who joined while this screen stayed open.
+        if (state.phase === 'lobby' || state.phase === 'settled') {
+          void dispatch(refreshRoom(roomId));
+        }
       },
       onError: (socketError) => {
         dispatch(errorReceived(socketError));
@@ -218,6 +225,12 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     }
 
     send({ event: 'set_dealer', data: { userId } });
+  };
+
+  // Refresh right before the owner opens the list as well: a member could have joined while
+  // the table was in a phase that does not broadcast a state, or before this screen loaded.
+  const refreshMembers = (): void => {
+    void dispatch(refreshRoom(roomId));
   };
 
   return (
@@ -294,6 +307,7 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               dealerIsMember={dealerIsMember}
               canSelectDealer={canSelectDealer}
               onSelectDealer={selectDealer}
+              onSelectOpen={refreshMembers}
             />
 
             <Divider />
@@ -430,6 +444,7 @@ interface DealerSectionProps {
   readonly dealerIsMember: boolean;
   readonly canSelectDealer: boolean;
   readonly onSelectDealer: (userId: string | null) => void;
+  readonly onSelectOpen: () => void;
 }
 
 function DealerSection({
@@ -442,6 +457,7 @@ function DealerSection({
   dealerIsMember,
   canSelectDealer,
   onSelectDealer,
+  onSelectOpen,
 }: DealerSectionProps) {
   const { t } = useTranslation();
   const dealerOptions: ComboboxItem[] = members.map((member) => ({
@@ -484,6 +500,7 @@ function DealerSection({
             data={dealerOptions}
             value={dealerPlayer?.userId ?? null}
             onChange={onSelectDealer}
+            onDropdownOpen={onSelectOpen}
             disabled={!canSelectDealer}
             allowDeselect={false}
             maw={320}
