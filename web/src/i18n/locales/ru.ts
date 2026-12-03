@@ -149,6 +149,7 @@ export const ru = {
   'blackjack.scoreboard.title': 'Счёт',
   'blackjack.scoreboard.empty': 'Счёт появится после первого раунда.',
   'blackjack.actions': 'Действия',
+  'blackjack.actions.help': 'Подсказка по действиям',
   'blackjack.ready.title': 'Готовность и руки',
   'blackjack.ready.hint': 'Раунд начнёт дилер, когда все подключённые игроки отметят готовность.',
   'blackjack.ready.mark': 'Готов',

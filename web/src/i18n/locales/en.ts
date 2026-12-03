@@ -152,6 +152,7 @@ export const en: Record<MessageKey, string> = {
   'blackjack.scoreboard.title': 'Score',
   'blackjack.scoreboard.empty': 'The score will appear after the first round.',
   'blackjack.actions': 'Actions',
+  'blackjack.actions.help': 'Actions help',
   'blackjack.ready.title': 'Readiness and hands',
   'blackjack.ready.hint':
     'The dealer starts the round once every connected player with at least one hand is ready.',

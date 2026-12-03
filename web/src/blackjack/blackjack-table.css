@@ -368,8 +368,8 @@
 }
 
 .bj-card-row--peek {
-  --bj-card-w: clamp(30px, 2.2vw, 38px);
-  gap: 4px;
+  --bj-card-w: clamp(54px, 4.6vw, 74px);
+  gap: 8px;
 }
 
 .bj-card {
@@ -472,6 +472,13 @@
   text-align: center;
 }
 
+.blackjack-table__action-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
 .blackjack-table__action-label {
   color: rgba(244, 224, 168, 0.62);
   font-size: 11px;
@@ -522,7 +529,8 @@
     margin-bottom: 14px;
   }
 
-  .bj-card-row--dealer {
+  .bj-card-row--dealer,
+  .bj-card-row--peek {
     --bj-card-w: clamp(48px, 12vw, 62px);
   }
 }

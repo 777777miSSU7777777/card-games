@@ -12,7 +12,7 @@ import {
   Title,
   Tooltip,
 } from '@mantine/core';
-import { useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import type {
   BlackjackAction,
   Card,
@@ -282,16 +282,21 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
 
   const actionBar = (
     <div className="blackjack-table__actionbar">
-      <span className="blackjack-table__action-label">{t('blackjack.actions')}</span>
+      <div className="blackjack-table__action-head">
+        <span className="blackjack-table__action-label">{t('blackjack.actions')}</span>
+        <HelpButton
+          ariaLabel={t('blackjack.actions.help')}
+          label={t('blackjack.start.dealerOnly')}
+        />
+      </div>
       <Group role="group" aria-label={t('blackjack.actions')} gap="sm" wrap="wrap" justify="center">
-        <Button onClick={() => send({ event: 'start_round', data: {} })} disabled={!canStartRound}>
-          {t('blackjack.action.startRound')}
-        </Button>
-
-        {betweenRounds && !isDealerPlayer ? (
-          <Text size="sm" className="bj-muted" w="100%">
-            {t('blackjack.start.dealerOnly')}
-          </Text>
+        {isDealerPlayer ? (
+          <Button
+            onClick={() => send({ event: 'start_round', data: {} })}
+            disabled={!canStartRound}
+          >
+            {t('blackjack.action.startRound')}
+          </Button>
         ) : null}
 
         {dealerTurn ? (
@@ -534,7 +539,8 @@ function TableHeader({ connection, phase, round, rules }: TableHeaderProps) {
         ) : null}
 
         {rules !== null ? (
-          <Tooltip
+          <HelpButton
+            ariaLabel={t('blackjack.rules.help')}
             label={
               <Stack gap={6} w={280}>
                 <Text size="sm">
@@ -553,23 +559,33 @@ function TableHeader({ connection, phase, round, rules }: TableHeaderProps) {
                 </Text>
               </Stack>
             }
-            multiline
-            withArrow
-            position="bottom"
-            openDelay={80}
-            events={{ hover: true, focus: true, touch: true }}
-          >
-            <button
-              type="button"
-              className="blackjack-table__help"
-              aria-label={t('blackjack.rules.help')}
-            >
-              ?
-            </button>
-          </Tooltip>
+          />
         ) : null}
       </div>
     </header>
+  );
+}
+
+interface HelpButtonProps {
+  readonly label: ReactNode;
+  readonly ariaLabel: string;
+}
+
+/** Question-mark button with a hover/focus tooltip, shared by the status and action areas. */
+function HelpButton({ label, ariaLabel }: HelpButtonProps) {
+  return (
+    <Tooltip
+      label={label}
+      multiline
+      withArrow
+      position="bottom"
+      openDelay={80}
+      events={{ hover: true, focus: true, touch: true }}
+    >
+      <button type="button" className="blackjack-table__help" aria-label={ariaLabel}>
+        ?
+      </button>
+    </Tooltip>
   );
 }
 
