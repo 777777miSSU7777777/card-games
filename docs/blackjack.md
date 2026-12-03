@@ -4,9 +4,9 @@
 Клиент только отображает состояние и отправляет намерения; все правила, очередь хода,
 раскрытие закрытой карты и подсчёт результата выполняет сервер.
 
-Документ — контракт для `server` и `web`. Типы и константы, на которые он ссылается, лежат в
-[`server/src/blackjack/blackjack.types.ts`](../server/src/blackjack/blackjack.types.ts).
-Mobile и другие игры вне scope.
+Документ — контракт для `server`, `web` и `mobile`. Типы и константы, на которые он ссылается,
+лежат в [`server/src/blackjack/blackjack.types.ts`](../server/src/blackjack/blackjack.types.ts).
+Другие игры вне scope.
 
 ## 1. Область MVP
 
@@ -24,7 +24,7 @@ Mobile и другие игры вне scope.
 - баланса нет: играющие копят scoreboard (сумма net по раундам), у каждого дилера отдельный
   счёт банка (`dealerScores`), который не входит в scoreboard;
 - realtime — WebSocket, плюс HTTP-снимок состояния;
-- mobile вне scope; стол в web — отдельная задача.
+- стол реализован в web и mobile по одному контракту.
 
 ## 2. Правила
 
@@ -750,8 +750,9 @@ interface DealerPlayerView {
 
 ### 5.1 Подключение и авторизация
 
-- URL: `ws(s)://<host>/api/v1/blackjack/ws` (константа `BLACKJACK_WS_PATH`). В dev —
-  через Vite-прокси (`/api` → `http://localhost:8080`, `ws: true`).
+- URL: `ws(s)://<host>/api/v1/blackjack/ws` (константа `BLACKJACK_WS_PATH`). В web dev —
+  через Vite-прокси (`/api` → `http://localhost:8080`, `ws: true`); mobile подключается к API
+  напрямую по `EXPO_PUBLIC_API_URL`.
 - Транспорт — текстовые кадры UTF-8, в каждом кадре ровно один JSON-объект. Бинарные кадры
   не поддерживаются.
 - После открытия сокета клиент обязан первым кадром отправить `auth` в течение
@@ -936,7 +937,7 @@ interface DealerPlayerView {
 ## 8. Ограничения и вне scope
 
 - Один инстанс сервера; presence и per-room lock в памяти, межпроцессного broadcast нет.
-- Mobile вне scope; стол делается только в web.
+- Стол реализован в web и mobile; протокол, правила и `GameView` у них общие.
 - Нет баланса, депозитов и денежных операций — только scoreboard играющих и отдельный банк
   дилера (`dealerScores`) в состоянии игры.
 - Нет insurance, surrender, нескольких колод, side bets и «подглядывания» дилера.

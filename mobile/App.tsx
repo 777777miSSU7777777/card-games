@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import {
   type AuthSession,
@@ -20,20 +20,36 @@ import {
   type Room,
   type RoomSummary,
 } from './src/api/rooms-api';
+import type { RoomSocketErrorCode } from './src/api/rooms-socket-api';
 import { EntryScreen } from './src/auth/EntryScreen';
 import { messageKeyForError } from './src/auth/error-message';
 import { type HomeRoomAction, HomeScreen } from './src/auth/HomeScreen';
 import { RecoveryCodeScreen } from './src/auth/RecoveryCodeScreen';
+import { BlackjackScreen } from './src/blackjack/BlackjackScreen';
 import { DEFAULT_LOCALE, type Locale, type MessageKey } from './src/i18n/i18n';
 import { type RoomPendingAction, RoomScreen } from './src/rooms/RoomScreen';
+import { RoomsSocket } from './src/rooms/rooms-socket';
 
 type Screen =
   | { readonly kind: 'entry' }
   | { readonly kind: 'recovery'; readonly recoveryCode: string }
   | { readonly kind: 'home' }
-  | { readonly kind: 'room' };
+  | { readonly kind: 'room' }
+  | { readonly kind: 'blackjack' };
 
 type PendingAction = 'register' | 'login' | 'logout' | null;
+
+/** Maps a realtime channel code to a localized message without exposing the server text. */
+function messageKeyForRoomSocketError(code: RoomSocketErrorCode): MessageKey {
+  switch (code) {
+    case 'ERR_ROOM_NOT_FOUND':
+      return 'error.roomNotFound';
+    case 'ERR_UNAUTHORIZED':
+      return 'error.unauthorized';
+    case 'ERR_ROOM_INVALID_ACTION':
+      return 'error.realtime';
+  }
+}
 
 /**
  * Root of the mobile app: owns the screen, the UI locale, the session, and the room state.
@@ -56,33 +72,168 @@ export default function App() {
   const [roomPending, setRoomPending] = useState<RoomPendingAction | null>(null);
   const [homeAction, setHomeAction] = useState<HomeRoomAction | null>(null);
 
+  /** Live membership and presence of the open room, shared with the blackjack table. */
+  const [onlineUserIds, setOnlineUserIds] = useState<readonly string[]>([]);
+  const [presenceKnown, setPresenceKnown] = useState(false);
+  const [roomChannelErrorKey, setRoomChannelErrorKey] = useState<MessageKey | null>(null);
+
+  const exitIntentRef = useRef(false);
+  const revokedRoomRef = useRef<string | null>(null);
+  const homeNoticeRef = useRef<MessageKey | null>(null);
+
   const isEntryBusy = pendingAction === 'register' || pendingAction === 'login';
   const isLoggingOut = pendingAction === 'logout';
+  const activeRoomId =
+    screen.kind === 'room' || screen.kind === 'blackjack' ? (room?.id ?? null) : null;
+  const sessionToken = session?.sessionToken ?? null;
+
+  const resetRoomChannel = useCallback((): void => {
+    setOnlineUserIds([]);
+    setPresenceKnown(false);
+    setRoomChannelErrorKey(null);
+  }, []);
+
+  const handleRoomAccessRevoked = useCallback(
+    (roomId: string, showError: boolean, noticeKey: MessageKey = 'error.roomNotFound'): void => {
+      if (revokedRoomRef.current === roomId) {
+        return;
+      }
+      revokedRoomRef.current = roomId;
+      setRooms((current) => current.filter((item) => item.id !== roomId));
+      setRoom((current) => (current !== null && current.id === roomId ? null : current));
+      setRoomPending(null);
+      setScreen({ kind: 'home' });
+      resetRoomChannel();
+      if (showError) {
+        homeNoticeRef.current = noticeKey;
+      }
+    },
+    [resetRoomChannel],
+  );
+
+  /** A terminal blackjack socket failure closes the table, the room and refreshes the list. */
+  const handleBlackjackAccessRevoked = useCallback(
+    (messageKey: MessageKey): void => {
+      if (activeRoomId === null) {
+        if (session === null) {
+          setScreen({ kind: 'entry' });
+        } else {
+          homeNoticeRef.current = messageKey;
+          setScreen({ kind: 'home' });
+        }
+        return;
+      }
+      handleRoomAccessRevoked(activeRoomId, true, messageKey);
+    },
+    [activeRoomId, session, handleRoomAccessRevoked],
+  );
 
   /** Reloads the "my rooms" list; also used when the home screen becomes visible again. */
-  const loadRooms = useCallback(async (): Promise<void> => {
-    if (session === null) {
+  const loadRooms = useCallback(
+    async (noticeKey: MessageKey | null = null): Promise<void> => {
+      if (session === null) {
+        return;
+      }
+      setIsRoomsLoading(true);
+      setRoomsErrorKey(null);
+      try {
+        const result = await listRoomsRequest(session.sessionToken);
+        setRooms(result.rooms);
+        setRoomsErrorKey(noticeKey);
+      } catch (error) {
+        setRoomsErrorKey(noticeKey ?? messageKeyForError(error));
+      } finally {
+        setIsRoomsLoading(false);
+      }
+    },
+    [session],
+  );
+
+  /**
+   * Keeps one room channel alive while the room screen is open. The token is passed to the
+   * socket only for its `auth` frame; it never enters navigation state or the URL.
+   */
+  useEffect(() => {
+    if (activeRoomId === null || sessionToken === null) {
       return;
     }
-    setIsRoomsLoading(true);
-    setRoomsErrorKey(null);
-    try {
-      const result = await listRoomsRequest(session.sessionToken);
-      setRooms(result.rooms);
-    } catch (error) {
-      setRoomsErrorKey(messageKeyForError(error));
-    } finally {
-      setIsRoomsLoading(false);
-    }
-  }, [session]);
+
+    const roomId = activeRoomId;
+    let cancelled = false;
+    revokedRoomRef.current = null;
+    exitIntentRef.current = false;
+    resetRoomChannel();
+
+    const socket = new RoomsSocket(roomId, sessionToken, {
+      onStatus: (status) => {
+        if (cancelled) {
+          return;
+        }
+        setPresenceKnown(status === 'open');
+        if (status === 'open') {
+          setRoomChannelErrorKey(null);
+        }
+      },
+      onMembers: (eventRoomId, members) => {
+        if (cancelled || eventRoomId !== roomId) {
+          return;
+        }
+        setRoom((current) =>
+          current !== null && current.id === roomId
+            ? { ...current, members: [...members] }
+            : current,
+        );
+        setRooms((current) =>
+          current.map((item) =>
+            item.id === roomId ? { ...item, memberCount: members.length } : item,
+          ),
+        );
+      },
+      onPresence: (eventRoomId, ids) => {
+        if (cancelled || eventRoomId !== roomId) {
+          return;
+        }
+        setOnlineUserIds([...ids]);
+      },
+      onError: (socketError) => {
+        if (cancelled) {
+          return;
+        }
+        if (socketError.code === 'ERR_ROOM_NOT_FOUND') {
+          handleRoomAccessRevoked(roomId, !exitIntentRef.current);
+          return;
+        }
+        setRoomChannelErrorKey(messageKeyForRoomSocketError(socketError.code));
+      },
+    });
+
+    socket.connect();
+
+    return () => {
+      cancelled = true;
+      socket.disconnect();
+    };
+  }, [activeRoomId, sessionToken, resetRoomChannel, handleRoomAccessRevoked]);
 
   useEffect(() => {
     if (screen.kind === 'home') {
-      void loadRooms();
+      const noticeKey = homeNoticeRef.current;
+      homeNoticeRef.current = null;
+      void loadRooms(noticeKey);
     }
   }, [screen.kind, loadRooms]);
 
+  useEffect(() => {
+    if (screen.kind === 'blackjack' && activeRoomId === null) {
+      setScreen(session === null ? { kind: 'entry' } : { kind: 'home' });
+    }
+  }, [screen.kind, activeRoomId, session]);
+
   function resetRoomState(): void {
+    exitIntentRef.current = false;
+    revokedRoomRef.current = null;
+    homeNoticeRef.current = null;
+    resetRoomChannel();
     setRooms([]);
     setIsRoomsLoading(false);
     setRoomsErrorKey(null);
@@ -197,8 +348,20 @@ export default function App() {
   }
 
   function handleBackHome(): void {
+    resetRoomChannel();
     setRoom(null);
     setScreen({ kind: 'home' });
+  }
+
+  /** Opens the blackjack table of the current room; the room channel stays alive. */
+  function handleOpenBlackjack(): void {
+    if (room !== null && room.game === 'blackjack') {
+      setScreen({ kind: 'blackjack' });
+    }
+  }
+
+  function handleBackToRoom(): void {
+    setScreen({ kind: 'room' });
   }
 
   async function handleLeaveRoom(): Promise<MessageKey | null> {
@@ -206,14 +369,17 @@ export default function App() {
       return 'error.unexpected';
     }
     const roomId = room.id;
+    exitIntentRef.current = true;
     setRoomPending({ kind: 'leave' });
     try {
       await leaveRoomRequest(session.sessionToken, roomId);
       setRooms((current) => current.filter((item) => item.id !== roomId));
       setRoom(null);
       setScreen({ kind: 'home' });
+      resetRoomChannel();
       return null;
     } catch (error) {
+      exitIntentRef.current = false;
       return messageKeyForError(error);
     } finally {
       setRoomPending(null);
@@ -225,14 +391,17 @@ export default function App() {
       return 'error.unexpected';
     }
     const roomId = room.id;
+    exitIntentRef.current = true;
     setRoomPending({ kind: 'delete' });
     try {
       await deleteRoomRequest(session.sessionToken, roomId);
       setRooms((current) => current.filter((item) => item.id !== roomId));
       setRoom(null);
       setScreen({ kind: 'home' });
+      resetRoomChannel();
       return null;
     } catch (error) {
+      exitIntentRef.current = false;
       return messageKeyForError(error);
     } finally {
       setRoomPending(null);
@@ -302,10 +471,27 @@ export default function App() {
           locale={locale}
           room={room}
           pendingAction={roomPending}
+          onlineUserIds={onlineUserIds}
+          presenceKnown={presenceKnown}
+          channelErrorKey={roomChannelErrorKey}
           onBack={handleBackHome}
+          onOpenTable={handleOpenBlackjack}
           onLeave={handleLeaveRoom}
           onDelete={handleDeleteRoom}
           onKick={handleKickMember}
+        />
+      ) : null}
+
+      {screen.kind === 'blackjack' && session && room ? (
+        <BlackjackScreen
+          locale={locale}
+          room={room}
+          sessionToken={session.sessionToken}
+          currentUserId={session.user.id}
+          onlineUserIds={onlineUserIds}
+          presenceKnown={presenceKnown}
+          onBack={handleBackToRoom}
+          onAccessRevoked={handleBlackjackAccessRevoked}
         />
       ) : null}
 

@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import type { Room, RoomMember } from '../api/rooms-api';
 import { type Locale, type MessageKey, translate } from '../i18n/i18n';
+import { PresenceDot } from './PresenceDot';
 import { RoleBadge } from './RoleBadge';
 import { GAME_LABEL_KEYS } from './room-labels';
 
@@ -23,7 +24,15 @@ export interface RoomScreenProps {
   readonly locale: Locale;
   readonly room: Room;
   readonly pendingAction: RoomPendingAction | null;
+  /** Users with an open room socket; meaningful only while `presenceKnown` is true. */
+  readonly onlineUserIds: readonly string[];
+  /** True only while the room channel is authenticated; otherwise no status is guessed. */
+  readonly presenceKnown: boolean;
+  /** Localized realtime channel error, e.g. an expired session. */
+  readonly channelErrorKey: MessageKey | null;
   readonly onBack: () => void;
+  /** Opens the blackjack table; rendered only for blackjack rooms. */
+  readonly onOpenTable: () => void;
   /** Returns a message key on failure and `null` when the app left the room. */
   readonly onLeave: () => Promise<MessageKey | null>;
   /** Returns a message key on failure and `null` when the app left the room. */
@@ -33,7 +42,11 @@ export interface RoomScreenProps {
 }
 
 /**
- * Room screen: game, role, owner-only invite code, members with their roles.
+ * Room screen: game, role, owner-only invite code, members with their roles and presence.
+ *
+ * The member list is owned by `App` and replaced by the room channel's `members` frames;
+ * this screen only renders it. Presence dots appear only when the channel is authenticated,
+ * so an unknown presence never turns into a false "offline" label.
  *
  * Destructive actions are confirmed with the built-in `Alert.alert` because the app has
  * no confirmation or clipboard dependency; the invite code is `selectable` and copied by
@@ -43,7 +56,11 @@ export function RoomScreen({
   locale,
   room,
   pendingAction,
+  onlineUserIds,
+  presenceKnown,
+  channelErrorKey,
   onBack,
+  onOpenTable,
   onLeave,
   onDelete,
   onKick,
@@ -51,6 +68,8 @@ export function RoomScreen({
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
   const isOwner = room.role === 'owner';
   const isBusy = pendingAction !== null;
+  const onlineUsers = new Set(onlineUserIds);
+  const visibleErrorKey = errorKey ?? channelErrorKey;
 
   async function runAction(action: () => Promise<MessageKey | null>): Promise<void> {
     if (isBusy) {
@@ -130,6 +149,21 @@ export function RoomScreen({
 
       <Text style={styles.title}>{translate(locale, GAME_LABEL_KEYS[room.game])}</Text>
 
+      {room.game === 'blackjack' ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={isBusy}
+          onPress={onOpenTable}
+          style={({ pressed }) => [
+            styles.openTableButton,
+            pressed && !isBusy ? styles.openTableButtonPressed : null,
+            isBusy ? styles.buttonDisabled : null,
+          ]}
+        >
+          <Text style={styles.openTableLabel}>{translate(locale, 'room.openTable')}</Text>
+        </Pressable>
+      ) : null}
+
       {isOwner && room.inviteCode !== null ? (
         <View style={styles.codeCard}>
           <Text style={styles.codeLabel}>{translate(locale, 'room.inviteCodeLabel')}</Text>
@@ -146,6 +180,7 @@ export function RoomScreen({
           const canKick = isOwner && member.role === 'invited';
           const isKickPending =
             pendingAction?.kind === 'kick' && pendingAction.userId === member.user.id;
+          const isOnline = onlineUsers.has(member.user.id);
 
           return (
             <View
@@ -153,6 +188,15 @@ export function RoomScreen({
               style={[styles.memberRow, index > 0 ? styles.memberRowDivider : null]}
             >
               <View style={styles.memberInfo}>
+                {presenceKnown ? (
+                  <PresenceDot
+                    online={isOnline}
+                    label={translate(
+                      locale,
+                      isOnline ? 'room.members.online' : 'room.members.offline',
+                    )}
+                  />
+                ) : null}
                 <Text style={styles.memberName} numberOfLines={1}>
                   {member.user.name}
                 </Text>
@@ -181,9 +225,9 @@ export function RoomScreen({
         })}
       </View>
 
-      {errorKey !== null ? (
+      {visibleErrorKey !== null ? (
         <Text style={styles.error} accessibilityLiveRegion="polite">
-          {translate(locale, errorKey)}
+          {translate(locale, visibleErrorKey)}
         </Text>
       ) : null}
 
@@ -253,6 +297,23 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#111',
     marginBottom: 24,
+  },
+  openTableButton: {
+    minHeight: 48,
+    paddingVertical: 12,
+    borderRadius: 8,
+    backgroundColor: '#2563eb',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 24,
+  },
+  openTableButtonPressed: {
+    backgroundColor: '#1d4ed8',
+  },
+  openTableLabel: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#fff',
   },
   codeCard: {
     borderWidth: 1,
