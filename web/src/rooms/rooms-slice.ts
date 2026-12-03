@@ -190,6 +190,14 @@ export const roomsSlice = createSlice({
     clearRoomError(state) {
       state.roomError = null;
     },
+    /** Clears the create-room error when the create dialog opens or closes. */
+    clearCreateError(state) {
+      state.createError = null;
+    },
+    /** Clears the join-room error when the join dialog opens or closes. */
+    clearJoinError(state) {
+      state.joinError = null;
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -313,7 +321,7 @@ export const roomsSlice = createSlice({
   },
 });
 
-export const { clearRoomError, closeRoom } = roomsSlice.actions;
+export const { clearCreateError, clearJoinError, clearRoomError, closeRoom } = roomsSlice.actions;
 export const roomsReducer = roomsSlice.reducer;
 
 function upsertRoomSummary(rooms: RoomSummary[], room: Room): void {

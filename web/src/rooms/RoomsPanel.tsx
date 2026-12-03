@@ -1,15 +1,19 @@
 import {
+  ActionIcon,
   Alert,
   Badge,
   Button,
   Group,
   Loader,
+  Modal,
   Paper,
   Radio,
+  SimpleGrid,
   Stack,
   Text,
   TextInput,
   Title,
+  Tooltip,
   UnstyledButton,
 } from '@mantine/core';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
@@ -17,16 +21,25 @@ import type { Game } from '../api/rooms-api.js';
 import { translateError } from '../i18n/i18n.js';
 import { useTranslation } from '../i18n/use-translation.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
+import { JoinIcon, PlusIcon } from '../theme/icons.js';
 import { gameLabelKey, isGame, ROOM_GAMES, roleLabelKey } from './room-labels.js';
-import { createRoom, joinRoom, loadRooms, openRoom } from './rooms-slice.js';
+import {
+  clearCreateError,
+  clearJoinError,
+  createRoom,
+  joinRoom,
+  loadRooms,
+  openRoom,
+} from './rooms-slice.js';
 
 const INVITE_CODE_MAX_LENGTH = 32;
 
 /**
- * Home-screen section with the user's rooms plus the create and join forms.
+ * Home-screen section with the user's rooms plus the create and join dialogs.
  *
  * The list is loaded once per mount; returning from a room remounts this section, so it
- * always shows fresh membership and role data.
+ * always shows fresh membership and role data. Creation and joining happen in modal
+ * dialogs opened from the action row above the list.
  */
 export function RoomsPanel() {
   const dispatch = useAppDispatch();
@@ -41,6 +54,8 @@ export function RoomsPanel() {
 
   const [game, setGame] = useState<Game>('blackjack');
   const [inviteCode, setInviteCode] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
   const loadStarted = useRef(false);
 
   useEffect(() => {
@@ -54,6 +69,34 @@ export function RoomsPanel() {
 
   const isBusy = actionPending !== null;
   const trimmedCode = inviteCode.trim();
+
+  const openCreate = () => {
+    dispatch(clearCreateError());
+    setCreateOpen(true);
+  };
+
+  const closeCreate = () => {
+    if (isBusy) {
+      return;
+    }
+
+    setCreateOpen(false);
+    dispatch(clearCreateError());
+  };
+
+  const openJoin = () => {
+    dispatch(clearJoinError());
+    setJoinOpen(true);
+  };
+
+  const closeJoin = () => {
+    if (isBusy) {
+      return;
+    }
+
+    setJoinOpen(false);
+    dispatch(clearJoinError());
+  };
 
   const handleGameChange = (value: string) => {
     if (isGame(value)) {
@@ -80,77 +123,106 @@ export function RoomsPanel() {
   };
 
   return (
-    <Stack gap="lg">
-      <Stack gap="sm">
+    <Stack gap="md">
+      <Group justify="space-between" align="center" wrap="wrap" gap="sm">
         <Title order={2}>{t('rooms.title')}</Title>
 
-        {roomError !== null ? (
-          <Alert color="red" title={t('errors.title')}>
-            {translateError(locale, roomError)}
-          </Alert>
-        ) : null}
-
-        {listError !== null ? (
-          <Alert color="red" title={t('errors.title')}>
-            <Stack gap="xs" align="flex-start">
-              <Text size="sm">{translateError(locale, listError)}</Text>
-              <Button
-                size="xs"
-                variant="light"
-                onClick={() => void dispatch(loadRooms())}
-                loading={listPending}
-                disabled={listPending}
-              >
-                {t('rooms.retry')}
-              </Button>
-            </Stack>
-          </Alert>
-        ) : null}
-
-        {listPending ? (
-          <Group gap="sm">
-            <Loader size="sm" />
-            <Text c="dimmed">{t('rooms.loading')}</Text>
-          </Group>
-        ) : null}
-
-        {!listPending && listError === null && rooms.length === 0 ? (
-          <Text c="dimmed">{t('rooms.empty')}</Text>
-        ) : null}
-
-        {rooms.map((room) => {
-          const gameName = t(gameLabelKey(room.game));
-
-          return (
-            <UnstyledButton
-              key={room.id}
-              aria-label={t('rooms.open', { game: gameName })}
-              onClick={() => void dispatch(openRoom(room.id))}
+        <Group gap="xs" align="center">
+          <Tooltip label={t('rooms.create.title')} withArrow>
+            <ActionIcon
+              aria-label={t('rooms.create.title')}
+              size="lg"
+              radius="md"
               disabled={isBusy}
+              onClick={openCreate}
             >
-              <Paper withBorder radius="md" p="md">
-                <Group justify="space-between" wrap="nowrap">
-                  <Stack gap={2}>
-                    <Text fw={500}>{gameName}</Text>
-                    <Text size="sm" c="dimmed">
-                      {t('rooms.memberCount', { count: room.memberCount })}
-                    </Text>
-                  </Stack>
-                  <Badge color={room.role === 'owner' ? 'blue' : 'gray'} variant="light">
-                    {t(roleLabelKey(room.role))}
-                  </Badge>
-                </Group>
-              </Paper>
-            </UnstyledButton>
-          );
-        })}
-      </Stack>
+              <PlusIcon />
+            </ActionIcon>
+          </Tooltip>
 
-      <Paper withBorder radius="md" p="md">
+          <Button variant="light" leftSection={<JoinIcon />} disabled={isBusy} onClick={openJoin}>
+            {t('rooms.join.open')}
+          </Button>
+        </Group>
+      </Group>
+
+      {roomError !== null ? (
+        <Alert color="red" title={t('errors.title')}>
+          {translateError(locale, roomError)}
+        </Alert>
+      ) : null}
+
+      {listError !== null ? (
+        <Alert color="red" title={t('errors.title')}>
+          <Stack gap="xs" align="flex-start">
+            <Text size="sm">{translateError(locale, listError)}</Text>
+            <Button
+              size="xs"
+              variant="light"
+              onClick={() => void dispatch(loadRooms())}
+              loading={listPending}
+              disabled={listPending}
+            >
+              {t('rooms.retry')}
+            </Button>
+          </Stack>
+        </Alert>
+      ) : null}
+
+      {listPending ? (
+        <Group gap="sm">
+          <Loader size="sm" />
+          <Text c="dimmed">{t('rooms.loading')}</Text>
+        </Group>
+      ) : null}
+
+      {!listPending && listError === null && rooms.length === 0 ? (
+        <Text c="dimmed">{t('rooms.empty')}</Text>
+      ) : null}
+
+      {rooms.length > 0 ? (
+        <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
+          {rooms.map((room) => {
+            const gameName = t(gameLabelKey(room.game));
+
+            return (
+              <UnstyledButton
+                key={room.id}
+                aria-label={t('rooms.open', { game: gameName })}
+                onClick={() => void dispatch(openRoom(room.id))}
+                disabled={isBusy}
+                h="100%"
+              >
+                <Paper withBorder radius="md" p="md" h="100%">
+                  <Group justify="space-between" wrap="nowrap" align="flex-start">
+                    <Stack gap={2}>
+                      <Text fw={500}>{gameName}</Text>
+                      <Text size="sm" c="dimmed">
+                        {t('rooms.memberCount', { count: room.memberCount })}
+                      </Text>
+                    </Stack>
+                    <Badge color={room.role === 'owner' ? 'blue' : 'gray'} variant="light">
+                      {t(roleLabelKey(room.role))}
+                    </Badge>
+                  </Group>
+                </Paper>
+              </UnstyledButton>
+            );
+          })}
+        </SimpleGrid>
+      ) : null}
+
+      <Modal
+        opened={createOpen}
+        onClose={closeCreate}
+        title={t('rooms.create.title')}
+        centered
+        closeOnClickOutside={!isBusy}
+        closeOnEscape={!isBusy}
+        withCloseButton={!isBusy}
+      >
         <form onSubmit={handleCreate}>
-          <Stack gap="sm">
-            <Title order={3}>{t('rooms.create.title')}</Title>
-
+          <Stack gap="md">
             {createError !== null ? (
               <Alert color="red" title={t('errors.title')}>
                 {translateError(locale, createError)}
@@ -170,18 +242,29 @@ export function RoomsPanel() {
               </Group>
             </Radio.Group>
 
-            <Button type="submit" loading={actionPending === 'create'} disabled={isBusy} fullWidth>
-              {t('rooms.create.submit')}
-            </Button>
+            <Group justify="flex-end" gap="sm">
+              <Button type="button" variant="default" onClick={closeCreate} disabled={isBusy}>
+                {t('rooms.cancel')}
+              </Button>
+              <Button type="submit" loading={actionPending === 'create'} disabled={isBusy}>
+                {t('rooms.create.submit')}
+              </Button>
+            </Group>
           </Stack>
         </form>
-      </Paper>
+      </Modal>
 
-      <Paper withBorder radius="md" p="md">
+      <Modal
+        opened={joinOpen}
+        onClose={closeJoin}
+        title={t('rooms.join.title')}
+        centered
+        closeOnClickOutside={!isBusy}
+        closeOnEscape={!isBusy}
+        withCloseButton={!isBusy}
+      >
         <form onSubmit={handleJoin}>
-          <Stack gap="sm">
-            <Title order={3}>{t('rooms.join.title')}</Title>
-
+          <Stack gap="md">
             {joinError !== null ? (
               <Alert color="red" title={t('errors.title')}>
                 {translateError(locale, joinError)}
@@ -198,19 +281,24 @@ export function RoomsPanel() {
               autoComplete="off"
               spellCheck={false}
               disabled={isBusy}
+              data-autofocus
             />
 
-            <Button
-              type="submit"
-              loading={actionPending === 'join'}
-              disabled={isBusy || trimmedCode.length === 0}
-              fullWidth
-            >
-              {t('rooms.join.submit')}
-            </Button>
+            <Group justify="flex-end" gap="sm">
+              <Button type="button" variant="default" onClick={closeJoin} disabled={isBusy}>
+                {t('rooms.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                loading={actionPending === 'join'}
+                disabled={isBusy || trimmedCode.length === 0}
+              >
+                {t('rooms.join.submit')}
+              </Button>
+            </Group>
           </Stack>
         </form>
-      </Paper>
+      </Modal>
     </Stack>
   );
 }

@@ -64,6 +64,8 @@ export const en: Record<MessageKey, string> = {
   'rooms.join.codePlaceholder': 'XXXX-XXXX',
   'rooms.join.codeDescription': 'Enter the code the room owner shared with you.',
   'rooms.join.submit': 'Join',
+  'rooms.join.open': 'Join',
+  'rooms.cancel': 'Cancel',
 
   'room.back': 'Back',
   'room.inviteCode.label': 'Invite code',

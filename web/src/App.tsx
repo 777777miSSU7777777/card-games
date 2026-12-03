@@ -33,6 +33,8 @@ export function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
+  const isHomeScreen = status === 'authenticated' && recoveryCode === null && selectedRoom === null;
+
   let content: ReactNode;
   if (status === 'bootstrapping') {
     content = (
@@ -51,8 +53,11 @@ export function App() {
     content = <EntryScreen />;
   }
 
+  // The room and home screens use the available width; the auth screens stay narrow.
+  const containerSize = selectedRoom !== null ? 'xl' : isHomeScreen ? 'lg' : 'sm';
+
   return (
-    <Container size={selectedRoom === null ? 'sm' : 'xl'} py="xl">
+    <Container size={containerSize} py="xl">
       {content}
     </Container>
   );

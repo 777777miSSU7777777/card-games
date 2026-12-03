@@ -62,6 +62,8 @@ export const ru = {
   'rooms.join.codePlaceholder': 'XXXX-XXXX',
   'rooms.join.codeDescription': 'Введите код, который прислал создатель комнаты.',
   'rooms.join.submit': 'Присоединиться',
+  'rooms.join.open': 'Присоединиться',
+  'rooms.cancel': 'Отмена',
 
   'room.back': 'Назад',
   'room.inviteCode.label': 'Код приглашения',
