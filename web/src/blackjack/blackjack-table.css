@@ -14,35 +14,6 @@
   --bj-panel-strong: rgba(1, 26, 17, 0.62);
 }
 
-.blackjack-table__header {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.blackjack-table__title-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.blackjack-table__eyebrow {
-  margin-bottom: 2px;
-  color: var(--mantine-color-dimmed);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-}
-
-.blackjack-table__rules {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 /* ---------------------------------------------------------------------------------------------
  * Felt carpet
  * ------------------------------------------------------------------------------------------- */
@@ -108,32 +79,123 @@
   text-transform: uppercase;
 }
 
+.blackjack-table__felt-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  text-align: right;
+}
+
+.blackjack-table__status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--bj-muted);
+  font-size: 13px;
+}
+
+.blackjack-table__connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.blackjack-table__connection-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #adb5bd;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+
+.blackjack-table__connection[data-status='connecting'] .blackjack-table__connection-dot {
+  background: #4dabf7;
+}
+
+.blackjack-table__connection[data-status='open'] .blackjack-table__connection-dot {
+  background: #51cf66;
+  box-shadow:
+    0 0 0 2px rgba(81, 207, 102, 0.2),
+    0 0 8px rgba(81, 207, 102, 0.8);
+}
+
+.blackjack-table__connection[data-status='reconnecting'] .blackjack-table__connection-dot {
+  background: #fcc419;
+}
+
+.blackjack-table__connection[data-status='closed'] .blackjack-table__connection-dot {
+  background: #ff6b6b;
+}
+
+.blackjack-table__status-sep {
+  opacity: 0.45;
+}
+
+.blackjack-table__help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(244, 224, 168, 0.55);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.2);
+  color: rgba(244, 224, 168, 0.95);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  transition:
+    color 160ms ease,
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+
+.blackjack-table__help:hover {
+  border-color: rgba(244, 224, 168, 0.85);
+  background: rgba(244, 224, 168, 0.16);
+  color: #ffffff;
+}
+
+.blackjack-table__help:focus-visible {
+  outline: 2px solid rgba(244, 224, 168, 0.85);
+  outline-offset: 2px;
+}
+
 /* ---------------------------------------------------------------------------------------------
  * Dealer zone (top of the table)
  * ------------------------------------------------------------------------------------------- */
 
-.bj-dealer {
+.blackjack-table__felt-top {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  padding: 4px 0 10px;
-  text-align: center;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 24px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
 }
 
-.bj-dealer__meta {
+.bj-dealer-info {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  width: min(100%, 460px);
+  min-width: 0;
+  text-align: left;
 }
 
 .bj-dealer__heading,
 .bj-dealer__bank {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 10px;
   flex-wrap: wrap;
 }
@@ -147,17 +209,13 @@
   width: 100%;
 }
 
-.bj-dealer__select label {
-  color: var(--bj-ink);
-  font-size: 12px;
-}
-
 .bj-dealer__cards {
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: clamp(76px, 9vw, 108px);
   width: 100%;
+  margin: 4px 0 10px;
 }
 
 /* ---------------------------------------------------------------------------------------------

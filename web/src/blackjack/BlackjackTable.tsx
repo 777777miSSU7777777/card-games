@@ -10,6 +10,7 @@ import {
   Stack,
   Text,
   Title,
+  Tooltip,
 } from '@mantine/core';
 import { useEffect, useRef } from 'react';
 import type {
@@ -50,14 +51,6 @@ const CONNECTION_LABEL_KEYS: Record<BlackjackConnectionStatus, MessageKey> = {
   open: 'blackjack.connection.open',
   reconnecting: 'blackjack.connection.reconnecting',
   closed: 'blackjack.connection.closed',
-};
-
-const CONNECTION_COLORS: Record<BlackjackConnectionStatus, string> = {
-  idle: 'gray',
-  connecting: 'blue',
-  open: 'green',
-  reconnecting: 'yellow',
-  closed: 'red',
 };
 
 const PHASE_LABEL_KEYS: Record<Phase, MessageKey> = {
@@ -312,52 +305,6 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
       className="blackjack-table"
     >
       <Stack gap="lg">
-        <header className="blackjack-table__header">
-          <div className="blackjack-table__title-row">
-            <div>
-              <Text className="blackjack-table__eyebrow">{t('blackjack.title')}</Text>
-              <Title order={2}>{t('blackjack.table.title')}</Title>
-            </div>
-            <Badge
-              color={CONNECTION_COLORS[connection]}
-              variant="light"
-              role="status"
-              aria-live="polite"
-              aria-label={`${t('blackjack.connection.label')}: ${t(CONNECTION_LABEL_KEYS[connection])}`}
-            >
-              {t(CONNECTION_LABEL_KEYS[connection])}
-            </Badge>
-          </div>
-
-          <Group gap="xs" wrap="wrap">
-            <Badge variant="light">{t(PHASE_LABEL_KEYS[phase])}</Badge>
-            {game !== null && game.round > 0 ? (
-              <Text size="sm" c="dimmed">
-                {t('blackjack.round', { round: game.round })}
-              </Text>
-            ) : null}
-          </Group>
-
-          {game !== null ? (
-            <div className="blackjack-table__rules">
-              <Text size="sm" c="dimmed">
-                {t('blackjack.rules', {
-                  bet: game.rules.bet,
-                  standsOn: game.rules.dealerStandsOn,
-                  numerator: game.rules.blackjackPayout.numerator,
-                  denominator: game.rules.blackjackPayout.denominator,
-                })}
-              </Text>
-              <Text size="sm" c="dimmed">
-                {t('blackjack.limits', {
-                  players: game.rules.maxPlayers,
-                  hands: game.rules.maxHandsPerTable,
-                })}
-              </Text>
-            </div>
-          ) : null}
-        </header>
-
         {error !== null ? (
           <Alert
             color="red"
@@ -371,21 +318,10 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
           </Alert>
         ) : null}
 
-        {game === null ? (
-          <Stack align="center" gap="sm" py="md">
-            {connection === 'closed' ? (
-              <Text c="dimmed">{t('blackjack.unavailable')}</Text>
-            ) : (
-              <>
-                <Loader size="sm" />
-                <Text c="dimmed">{t('blackjack.waiting')}</Text>
-              </>
-            )}
-          </Stack>
-        ) : (
-          <>
-            <div className="blackjack-table__felt">
-              <DealerSection
+        <div className="blackjack-table__felt">
+          <div className="blackjack-table__felt-top">
+            {game !== null ? (
+              <DealerInfo
                 dealer={game.dealer}
                 hasCards={dealerHasCards}
                 dealerPlayer={dealerPlayer}
@@ -397,6 +333,30 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
                 onSelectDealer={selectDealer}
                 onSelectOpen={refreshMembers}
               />
+            ) : null}
+
+            <TableHeader
+              connection={connection}
+              phase={phase}
+              round={game?.round ?? 0}
+              rules={game?.rules ?? null}
+            />
+          </div>
+
+          {game === null ? (
+            <Stack align="center" gap="sm" py="xl">
+              {connection === 'closed' ? (
+                <Text className="bj-muted">{t('blackjack.unavailable')}</Text>
+              ) : (
+                <>
+                  <Loader size="sm" />
+                  <Text className="bj-muted">{t('blackjack.waiting')}</Text>
+                </>
+              )}
+            </Stack>
+          ) : (
+            <>
+              <DealerCards dealer={game.dealer} hasCards={dealerHasCards} />
 
               <div className="blackjack-table__divider" aria-hidden="true">
                 <span className="blackjack-table__divider-mark">{t('blackjack.title')}</span>
@@ -436,8 +396,12 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
                   </div>
                 )}
               </section>
-            </div>
+            </>
+          )}
+        </div>
 
+        {game !== null ? (
+          <>
             {isSittingOut ? (
               <Alert color="gray">{t('blackjack.sittingOut')}</Alert>
             ) : isSpectator ? (
@@ -541,9 +505,88 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               />
             </div>
           </>
-        )}
+        ) : null}
       </Stack>
     </Paper>
+  );
+}
+
+interface TableHeaderProps {
+  readonly connection: BlackjackConnectionStatus;
+  readonly phase: Phase;
+  readonly round: number;
+  readonly rules: GameView['rules'] | null;
+}
+
+/** Title, live status and rules help shown on the felt above the dealer. */
+function TableHeader({ connection, phase, round, rules }: TableHeaderProps) {
+  const { t } = useTranslation();
+
+  return (
+    <header className="blackjack-table__felt-head">
+      <span className="bj-eyebrow">{t('blackjack.title')}</span>
+
+      <div className="blackjack-table__status">
+        <span
+          className="blackjack-table__connection"
+          data-status={connection}
+          role="status"
+          aria-live="polite"
+          aria-label={`${t('blackjack.connection.label')}: ${t(CONNECTION_LABEL_KEYS[connection])}`}
+        >
+          <span className="blackjack-table__connection-dot" aria-hidden="true" />
+          {t(CONNECTION_LABEL_KEYS[connection])}
+        </span>
+        <span className="blackjack-table__status-sep" aria-hidden="true">
+          ·
+        </span>
+        <span>{t(PHASE_LABEL_KEYS[phase])}</span>
+        {round > 0 ? (
+          <>
+            <span className="blackjack-table__status-sep" aria-hidden="true">
+              ·
+            </span>
+            <span>{t('blackjack.round', { round })}</span>
+          </>
+        ) : null}
+
+        {rules !== null ? (
+          <Tooltip
+            label={
+              <Stack gap={6} w={280}>
+                <Text size="sm">
+                  {t('blackjack.rules', {
+                    bet: rules.bet,
+                    standsOn: rules.dealerStandsOn,
+                    numerator: rules.blackjackPayout.numerator,
+                    denominator: rules.blackjackPayout.denominator,
+                  })}
+                </Text>
+                <Text size="sm">
+                  {t('blackjack.limits', {
+                    players: rules.maxPlayers,
+                    hands: rules.maxHandsPerTable,
+                  })}
+                </Text>
+              </Stack>
+            }
+            multiline
+            withArrow
+            position="bottom"
+            openDelay={80}
+            events={{ hover: true, focus: true, touch: true }}
+          >
+            <button
+              type="button"
+              className="blackjack-table__help"
+              aria-label={t('blackjack.rules.help')}
+            >
+              ?
+            </button>
+          </Tooltip>
+        ) : null}
+      </div>
+    </header>
   );
 }
 
@@ -737,7 +780,7 @@ function ReadinessSection({
   );
 }
 
-interface DealerSectionProps {
+interface DealerInfoProps {
   readonly dealer: DealerState;
   readonly hasCards: boolean;
   readonly dealerPlayer: DealerPlayerView | null;
@@ -750,7 +793,8 @@ interface DealerSectionProps {
   readonly onSelectOpen: () => void;
 }
 
-function DealerSection({
+/** Dealer label, total, name/selector and bank shown in the top-left corner of the felt. */
+function DealerInfo({
   dealer,
   hasCards,
   dealerPlayer,
@@ -761,7 +805,7 @@ function DealerSection({
   canSelectDealer,
   onSelectDealer,
   onSelectOpen,
-}: DealerSectionProps) {
+}: DealerInfoProps) {
   const { t } = useTranslation();
   const dealerOptions: ComboboxItem[] = members.map((member) => ({
     value: member.user.id,
@@ -777,85 +821,95 @@ function DealerSection({
   }
 
   return (
-    <section className="bj-dealer" aria-label={t('blackjack.dealer.title')}>
-      <div className="bj-dealer__meta">
-        <div className="bj-dealer__heading">
-          <span className="bj-eyebrow">{t('blackjack.dealer.title')}</span>
-          {hasCards ? (
-            <span className="bj-dealer__total">
-              {dealer.hidden
-                ? t('blackjack.dealer.visibleTotal', { total: dealer.total })
-                : t('blackjack.total', { total: dealer.total })}
-            </span>
-          ) : null}
-        </div>
+    <section className="bj-dealer-info" aria-label={t('blackjack.dealer.title')}>
+      <div className="bj-dealer__heading">
+        <span className="bj-eyebrow">{t('blackjack.dealer.title')}</span>
+        {hasCards ? (
+          <span className="bj-dealer__total">
+            {dealer.hidden
+              ? t('blackjack.dealer.visibleTotal', { total: dealer.total })
+              : t('blackjack.total', { total: dealer.total })}
+          </span>
+        ) : null}
+      </div>
 
-        {isOwner && canSelectDealer ? (
-          <Select
-            className="bj-dealer__select"
-            label={t('blackjack.dealer.selectLabel')}
-            placeholder={t('blackjack.dealer.notSelected')}
-            data={dealerOptions}
-            value={dealerPlayer?.userId ?? null}
-            onChange={onSelectDealer}
-            onDropdownOpen={onSelectOpen}
-            allowDeselect={false}
-            maw={320}
-            w="100%"
-          />
-        ) : (
+      {isOwner && canSelectDealer ? (
+        <Select
+          className="bj-dealer__select"
+          aria-label={t('blackjack.dealer.selectLabel')}
+          placeholder={t('blackjack.dealer.notSelected')}
+          data={dealerOptions}
+          value={dealerPlayer?.userId ?? null}
+          onChange={onSelectDealer}
+          onDropdownOpen={onSelectOpen}
+          allowDeselect={false}
+          maw={260}
+          w="100%"
+        />
+      ) : (
+        <Text
+          size="sm"
+          fw={dealerPlayer === null ? undefined : 700}
+          className={dealerPlayer === null ? 'bj-muted' : undefined}
+        >
+          {dealerPlayer === null ? t('blackjack.dealer.notSelected') : dealerPlayer.name}
+        </Text>
+      )}
+
+      {dealerPlayer !== null ? (
+        <div className="bj-dealer__bank">
           <Text
             size="sm"
-            fw={dealerPlayer === null ? undefined : 700}
-            className={dealerPlayer === null ? 'bj-muted' : undefined}
+            fw={700}
+            c={dealerPlayer.score > 0 ? 'green.3' : dealerPlayer.score < 0 ? 'red.3' : 'gray.3'}
           >
-            {dealerPlayer === null ? t('blackjack.dealer.notSelected') : dealerPlayer.name}
+            {t('blackjack.dealer.bank', { bank: formatSigned(dealerPlayer.score) })}
           </Text>
-        )}
+          {isCurrentUserDealer ? (
+            <Badge color="blue" variant="light">
+              {t('blackjack.dealer.currentUser')}
+            </Badge>
+          ) : null}
+        </div>
+      ) : isOwner ? (
+        <Text size="sm" className="bj-muted">
+          {t('blackjack.dealer.hint')}
+        </Text>
+      ) : null}
 
-        {dealerPlayer !== null ? (
-          <div className="bj-dealer__bank">
-            <Text
-              size="sm"
-              fw={700}
-              c={dealerPlayer.score > 0 ? 'green.3' : dealerPlayer.score < 0 ? 'red.3' : 'gray.3'}
-            >
-              {t('blackjack.dealer.bank', { bank: formatSigned(dealerPlayer.score) })}
-            </Text>
-            {isCurrentUserDealer ? (
-              <Badge color="blue" variant="light">
-                {t('blackjack.dealer.currentUser')}
-              </Badge>
-            ) : null}
-          </div>
-        ) : isOwner ? (
-          <Text size="sm" className="bj-muted">
-            {t('blackjack.dealer.hint')}
-          </Text>
-        ) : null}
-
-        {dealerPlayer !== null && !dealerIsMember ? (
-          <Text size="sm" c="red.3">
-            {isOwner ? t('blackjack.dealer.missingOwnerHint') : t('blackjack.dealer.missing')}
-          </Text>
-        ) : null}
-      </div>
-
-      <div className="bj-dealer__cards">
-        {hasCards ? (
-          <CardRow
-            cards={dealer.cards}
-            hidden={dealer.hidden}
-            label={t('blackjack.cards.dealer')}
-            variant="dealer"
-          />
-        ) : (
-          <Text size="sm" className="bj-muted">
-            {t('blackjack.dealer.empty')}
-          </Text>
-        )}
-      </div>
+      {dealerPlayer !== null && !dealerIsMember ? (
+        <Text size="sm" c="red.3">
+          {isOwner ? t('blackjack.dealer.missingOwnerHint') : t('blackjack.dealer.missing')}
+        </Text>
+      ) : null}
     </section>
+  );
+}
+
+interface DealerCardsProps {
+  readonly dealer: DealerState;
+  readonly hasCards: boolean;
+}
+
+/** Dealer hand centered below the felt top bar. */
+function DealerCards({ dealer, hasCards }: DealerCardsProps) {
+  const { t } = useTranslation();
+
+  return (
+    <div className="bj-dealer__cards">
+      {hasCards ? (
+        <CardRow
+          cards={dealer.cards}
+          hidden={dealer.hidden}
+          label={t('blackjack.cards.dealer')}
+          variant="dealer"
+        />
+      ) : (
+        <Text size="sm" className="bj-muted">
+          {t('blackjack.dealer.empty')}
+        </Text>
+      )}
+    </div>
   );
 }
 

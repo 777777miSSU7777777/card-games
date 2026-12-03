@@ -86,7 +86,6 @@ export const ru = {
   'room.confirm.cancel': 'Отмена',
 
   'blackjack.title': 'Блекджек',
-  'blackjack.table.title': 'Стол',
   'blackjack.connection.label': 'Состояние подключения',
   'blackjack.connection.idle': 'Ожидание',
   'blackjack.connection.connecting': 'Подключение…',
@@ -97,6 +96,7 @@ export const ru = {
   'blackjack.unavailable': 'Стол недоступен. Проверьте подключение.',
   'blackjack.rules':
     'Ставка {{bet}}, дилер стоит на {{standsOn}}, блэкджек платит {{numerator}}:{{denominator}}.',
+  'blackjack.rules.help': 'Правила стола',
   'blackjack.round': 'Раунд {{round}}',
   'blackjack.phase.lobby': 'Лобби',
   'blackjack.phase.playerTurns': 'Игроки ходят',

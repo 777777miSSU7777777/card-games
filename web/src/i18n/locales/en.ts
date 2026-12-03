@@ -88,7 +88,6 @@ export const en: Record<MessageKey, string> = {
   'room.confirm.cancel': 'Cancel',
 
   'blackjack.title': 'Blackjack',
-  'blackjack.table.title': 'Table',
   'blackjack.connection.label': 'Connection status',
   'blackjack.connection.idle': 'Idle',
   'blackjack.connection.connecting': 'Connecting…',
@@ -99,6 +98,7 @@ export const en: Record<MessageKey, string> = {
   'blackjack.unavailable': 'The table is unavailable. Check your connection.',
   'blackjack.rules':
     'Bet {{bet}}, dealer stands on {{standsOn}}, blackjack pays {{numerator}}:{{denominator}}.',
+  'blackjack.rules.help': 'Table rules',
   'blackjack.round': 'Round {{round}}',
   'blackjack.phase.lobby': 'Lobby',
   'blackjack.phase.playerTurns': 'Player turns',
