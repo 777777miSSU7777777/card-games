@@ -1,4 +1,9 @@
-import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
+import {
+  createAsyncThunk,
+  createSlice,
+  type PayloadAction,
+  type WritableDraft,
+} from '@reduxjs/toolkit';
 import { ApiError } from '../api/client.js';
 import {
   createRoom as createRoomRequest,
@@ -9,11 +14,14 @@ import {
   leaveRoom as leaveRoomRequest,
   listRooms as listRoomsRequest,
   type Room,
+  type RoomMember,
   type RoomSummary,
   removeRoomMember as removeRoomMemberRequest,
 } from '../api/rooms-api.js';
+import type { RoomSocketErrorCode } from '../api/rooms-socket-api.js';
 import { logout } from '../auth/auth-slice.js';
 import { getSessionToken } from '../auth/session-storage.js';
+import type { RoomsConnectionStatus, RoomsSocketError } from './rooms-socket.js';
 
 /** Serializable room error; the message is localized at render time by code/status. */
 export interface RoomError {
@@ -33,6 +41,10 @@ export interface RoomsState {
   readonly createError: RoomError | null;
   readonly joinError: RoomError | null;
   readonly roomError: RoomError | null;
+  readonly realtimeStatus: RoomsConnectionStatus;
+  /** Users with an open room socket; meaningful only when `realtimeStatus` is `open`. */
+  readonly onlineUserIds: string[];
+  readonly realtimeError: RoomSocketErrorCode | null;
 }
 
 interface KickMemberInput {
@@ -52,6 +64,9 @@ function createInitialState(): RoomsState {
     createError: null,
     joinError: null,
     roomError: null,
+    realtimeStatus: 'idle',
+    onlineUserIds: [],
+    realtimeError: null,
   };
 }
 
@@ -95,24 +110,8 @@ export const openRoom = createAsyncThunk<Room, string, { rejectValue: RoomError 
 );
 
 /**
- * Reloads the selected room in the background, e.g. after another user joined it.
- *
- * Unlike `openRoom`, a refresh does not set `actionPending` and does not surface errors:
- * membership changes are discovered on the next refresh, and a transient failure must not
- * interrupt an open game.
+ * Creates a room and opens it.
  */
-export const refreshRoom = createAsyncThunk<Room, string, { rejectValue: RoomError }>(
-  'rooms/refresh',
-  async (roomId, { rejectWithValue }) => {
-    try {
-      return await getRoomRequest(requireToken(), roomId);
-    } catch (error) {
-      return rejectWithValue(toRoomError(error));
-    }
-  },
-);
-
-/** Creates a room and opens it. */
 export const createRoom = createAsyncThunk<Room, Game, { rejectValue: RoomError }>(
   'rooms/create',
   async (game, { rejectWithValue }) => {
@@ -185,6 +184,58 @@ export const roomsSlice = createSlice({
       state.selectedRoom = null;
       state.actionPending = null;
       state.roomError = null;
+      resetRealtime(state);
+    },
+    /** Mirrors the room socket lifecycle; opening the channel also dismisses an old error. */
+    realtimeStatusChanged(state, action: PayloadAction<RoomsConnectionStatus>) {
+      state.realtimeStatus = action.payload;
+      if (action.payload === 'open') {
+        state.realtimeError = null;
+      }
+    },
+    /** Replaces the member list with the authoritative snapshot broadcast by the server. */
+    roomMembersReceived(
+      state,
+      action: PayloadAction<{ readonly roomId: string; readonly members: RoomMember[] }>,
+    ) {
+      if (state.selectedRoom?.id !== action.payload.roomId) {
+        return;
+      }
+
+      state.selectedRoom = { ...state.selectedRoom, members: action.payload.members };
+      const summary = state.rooms.find((item) => item.id === action.payload.roomId);
+      if (summary !== undefined) {
+        summary.memberCount = action.payload.members.length;
+      }
+      const memberIds = new Set(action.payload.members.map((member) => member.user.id));
+      state.onlineUserIds = state.onlineUserIds.filter((userId) => memberIds.has(userId));
+    },
+    /** Stores the server's current presence snapshot for the selected room. */
+    roomPresenceReceived(
+      state,
+      action: PayloadAction<{ readonly roomId: string; readonly onlineUserIds: string[] }>,
+    ) {
+      if (state.selectedRoom?.id !== action.payload.roomId) {
+        return;
+      }
+      state.onlineUserIds = action.payload.onlineUserIds;
+    },
+    /** Stores the last realtime error code; the UI localizes it and keeps the message out. */
+    realtimeErrorReceived(state, action: PayloadAction<RoomsSocketError>) {
+      state.realtimeError = action.payload.code;
+    },
+    /** Drops the selected room after the server revoked access or deleted the room. */
+    roomAccessRevoked(state, action: PayloadAction<string>) {
+      if (state.selectedRoom?.id === action.payload) {
+        state.selectedRoom = null;
+      }
+      removeRoomSummary(state.rooms, action.payload);
+      state.roomError = null;
+      resetRealtime(state);
+    },
+    /** Clears the realtime snapshot when the room screen unmounts. */
+    resetRoomRealtime(state) {
+      resetRealtime(state);
     },
     /** Clears a previous room action error, e.g. when opening a confirmation dialog. */
     clearRoomError(state) {
@@ -221,6 +272,7 @@ export const roomsSlice = createSlice({
       .addCase(openRoom.fulfilled, (state, action) => {
         state.actionPending = null;
         state.selectedRoom = action.payload;
+        resetRealtime(state);
       })
       .addCase(openRoom.rejected, (state, action) => {
         state.actionPending = null;
@@ -228,14 +280,6 @@ export const roomsSlice = createSlice({
         if (isRoomNotFound(action.payload)) {
           removeRoomSummary(state.rooms, action.meta.arg);
         }
-      })
-      .addCase(refreshRoom.fulfilled, (state, action) => {
-        // The user may have left the room while the request was in flight.
-        if (state.selectedRoom?.id !== action.payload.id) {
-          return;
-        }
-        state.selectedRoom = action.payload;
-        upsertRoomSummary(state.rooms, action.payload);
       })
       .addCase(createRoom.pending, (state) => {
         state.actionPending = 'create';
@@ -245,6 +289,7 @@ export const roomsSlice = createSlice({
         state.actionPending = null;
         state.selectedRoom = action.payload;
         upsertRoomSummary(state.rooms, action.payload);
+        resetRealtime(state);
       })
       .addCase(createRoom.rejected, (state, action) => {
         state.actionPending = null;
@@ -258,6 +303,7 @@ export const roomsSlice = createSlice({
         state.actionPending = null;
         state.selectedRoom = action.payload;
         upsertRoomSummary(state.rooms, action.payload);
+        resetRealtime(state);
       })
       .addCase(joinRoom.rejected, (state, action) => {
         state.actionPending = null;
@@ -272,6 +318,7 @@ export const roomsSlice = createSlice({
         state.selectedRoom = null;
         state.roomError = null;
         removeRoomSummary(state.rooms, action.payload);
+        resetRealtime(state);
       })
       .addCase(leaveRoom.rejected, (state, action) => {
         state.actionPending = null;
@@ -290,6 +337,7 @@ export const roomsSlice = createSlice({
         state.selectedRoom = null;
         state.roomError = null;
         removeRoomSummary(state.rooms, action.payload);
+        resetRealtime(state);
       })
       .addCase(deleteRoom.rejected, (state, action) => {
         state.actionPending = null;
@@ -321,8 +369,25 @@ export const roomsSlice = createSlice({
   },
 });
 
-export const { clearCreateError, clearJoinError, clearRoomError, closeRoom } = roomsSlice.actions;
+export const {
+  clearCreateError,
+  clearJoinError,
+  clearRoomError,
+  closeRoom,
+  realtimeErrorReceived,
+  realtimeStatusChanged,
+  resetRoomRealtime,
+  roomAccessRevoked,
+  roomMembersReceived,
+  roomPresenceReceived,
+} = roomsSlice.actions;
 export const roomsReducer = roomsSlice.reducer;
+
+function resetRealtime(state: WritableDraft<RoomsState>): void {
+  state.realtimeStatus = 'idle';
+  state.onlineUserIds = [];
+  state.realtimeError = null;
+}
 
 function upsertRoomSummary(rooms: RoomSummary[], room: Room): void {
   const summary: RoomSummary = {

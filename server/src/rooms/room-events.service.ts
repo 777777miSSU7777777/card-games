@@ -3,6 +3,11 @@ import { Injectable } from '@nestjs/common';
 /** Events emitted after a room membership or room lifecycle change has been persisted. */
 export type RoomEvent =
   | {
+      readonly type: 'member_joined';
+      readonly roomId: string;
+      readonly userId: string;
+    }
+  | {
       readonly type: 'member_removed';
       readonly roomId: string;
       readonly userId: string;

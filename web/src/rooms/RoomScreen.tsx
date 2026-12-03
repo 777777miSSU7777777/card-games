@@ -8,6 +8,7 @@ import { useTranslation } from '../i18n/use-translation.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
 import { UiControls } from '../theme/ui-controls.js';
 import { formatInviteCode } from './invite-code.js';
+import { RoomMembers } from './RoomMembers.js';
 import { gameLabelKey, roleLabelKey } from './room-labels.js';
 import { HOME_ROUTE_PATH, joinPath } from './room-paths.js';
 import {
@@ -15,8 +16,15 @@ import {
   closeRoom,
   deleteRoom,
   leaveRoom,
+  realtimeErrorReceived,
+  realtimeStatusChanged,
   removeRoomMember,
+  resetRoomRealtime,
+  roomAccessRevoked,
+  roomMembersReceived,
+  roomPresenceReceived,
 } from './rooms-slice.js';
+import { RoomsSocket } from './rooms-socket.js';
 
 const COPY_FEEDBACK_MS = 2000;
 
@@ -45,9 +53,13 @@ export function RoomScreen() {
   const currentUser = useAppSelector((state) => state.auth.user);
   const actionPending = useAppSelector((state) => state.rooms.actionPending);
   const roomError = useAppSelector((state) => state.rooms.roomError);
+  const realtimeStatus = useAppSelector((state) => state.rooms.realtimeStatus);
+  const onlineUserIds = useAppSelector((state) => state.rooms.onlineUserIds);
+  const realtimeError = useAppSelector((state) => state.rooms.realtimeError);
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
   const [copied, setCopied] = useState<'code' | 'link' | null>(null);
   const copyTimeout = useRef<number | null>(null);
+  const roomId = room?.id ?? null;
 
   useEffect(() => {
     return () => {
@@ -57,12 +69,52 @@ export function RoomScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    if (roomId === null) {
+      return;
+    }
+
+    const socket = new RoomsSocket(roomId, {
+      onStatus: (status) => {
+        dispatch(realtimeStatusChanged(status));
+      },
+      onMembers: (eventRoomId, members) => {
+        dispatch(roomMembersReceived({ roomId: eventRoomId, members: [...members] }));
+      },
+      onPresence: (eventRoomId, ids) => {
+        dispatch(roomPresenceReceived({ roomId: eventRoomId, onlineUserIds: [...ids] }));
+      },
+      onError: (error) => {
+        dispatch(realtimeErrorReceived(error));
+      },
+    });
+
+    socket.connect();
+
+    return () => {
+      socket.disconnect();
+      dispatch(resetRoomRealtime());
+    };
+  }, [dispatch, roomId]);
+
+  // A kick or room delete closes the socket with 4401 after an error frame. Leave the stale
+  // room screen instead of showing a room the user no longer has access to.
+  useEffect(() => {
+    if (roomId === null || realtimeError !== 'ERR_ROOM_NOT_FOUND') {
+      return;
+    }
+
+    dispatch(roomAccessRevoked(roomId));
+    navigate(HOME_ROUTE_PATH, { replace: true });
+  }, [dispatch, navigate, realtimeError, roomId]);
+
   if (room === null || currentUser === null) {
     return null;
   }
 
   const isOwner = room.role === 'owner';
   const pending = actionPending !== null;
+  const presenceKnown = realtimeStatus === 'open';
   const gameName = t(gameLabelKey(room.game));
   const inviteCode = room.inviteCode === null ? null : formatInviteCode(room.inviteCode);
 
@@ -239,10 +291,22 @@ export function RoomScreen() {
           <BlackjackTable
             roomId={room.id}
             members={room.members}
+            onlineUserIds={onlineUserIds}
+            presenceKnown={presenceKnown}
             isOwner={isOwner}
             onKickMember={(member) => openConfirm({ type: 'kick', member })}
           />
-        ) : null}
+        ) : (
+          <RoomMembers
+            members={room.members}
+            onlineUserIds={onlineUserIds}
+            presenceKnown={presenceKnown}
+            currentUserId={currentUser.id}
+            isOwner={isOwner}
+            actionsDisabled={pending}
+            onKickMember={(member) => openConfirm({ type: 'kick', member })}
+          />
+        )}
       </Stack>
 
       <Modal

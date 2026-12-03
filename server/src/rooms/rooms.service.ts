@@ -16,6 +16,7 @@ import type { CreateRoomBody, JoinRoomBody } from './rooms.schemas.js';
 import type {
   GameType,
   Room,
+  RoomMember,
   RoomResult,
   RoomRole,
   RoomSummary,
@@ -64,23 +65,31 @@ export function toRoom(
   members: readonly RoomMemberRecord[],
   viewerRole: RoomRole,
 ): Room {
-  const sorted = [...members].sort((left, right) => {
-    const byJoinedAt = left.joinedAt.getTime() - right.joinedAt.getTime();
-    return byJoinedAt !== 0 ? byJoinedAt : left.userId.localeCompare(right.userId);
-  });
-
   return {
     id: room.id,
     game: room.game,
     inviteCode: viewerRole === 'owner' ? formatInviteCode(room.inviteCode) : null,
     role: viewerRole,
     createdAt: room.createdAt.toISOString(),
-    members: sorted.map((member) => ({
-      user: { id: member.userId, name: member.name },
-      role: member.role,
-      joinedAt: member.joinedAt.toISOString(),
-    })),
+    members: toMembers(members),
   };
+}
+
+/**
+ * Maps stored members to the public list, ordered by `joinedAt` ascending with the user id as
+ * a deterministic tie-break.
+ */
+export function toMembers(members: readonly RoomMemberRecord[]): RoomMember[] {
+  const sorted = [...members].sort((left, right) => {
+    const byJoinedAt = left.joinedAt.getTime() - right.joinedAt.getTime();
+    return byJoinedAt !== 0 ? byJoinedAt : left.userId.localeCompare(right.userId);
+  });
+
+  return sorted.map((member) => ({
+    user: { id: member.userId, name: member.name },
+    role: member.role,
+    joinedAt: member.joinedAt.toISOString(),
+  }));
 }
 
 /** Maps a stored room to the compact `RoomSummary` used by the room list. */
@@ -157,6 +166,17 @@ export class RoomsService {
     return { room: await this.loadRoom(user.id, roomId) };
   }
 
+  /**
+   * Returns the public member list of a room without checking a viewer.
+   *
+   * Only the realtime room channel uses this after a membership event: it must broadcast the
+   * same list to every subscriber, while the invite code stays viewer-specific and is never
+   * included here.
+   */
+  async getMembers(roomId: string): Promise<readonly RoomMember[]> {
+    return toMembers(await this.loadMembers(roomId));
+  }
+
   /** Adds the user as an invited member by a normalized invite code. */
   async join(user: AuthUser, input: JoinRoomBody): Promise<RoomResult> {
     const inviteCode = normalizeInviteCode(input.inviteCode);
@@ -189,6 +209,8 @@ export class RoomsService {
       }
       throw error;
     }
+
+    this.roomEvents.emit({ type: 'member_joined', roomId: room.id, userId: user.id });
 
     return { room: await this.loadRoom(user.id, room.id) };
   }
@@ -306,7 +328,13 @@ export class RoomsService {
       throw roomNotFound();
     }
 
-    const members = await this.db
+    const members = await this.loadMembers(roomId);
+
+    return toRoom(row.room, members, row.role);
+  }
+
+  private async loadMembers(roomId: string): Promise<readonly RoomMemberRecord[]> {
+    return this.db
       .select({
         userId: roomMembers.userId,
         name: users.name,
@@ -316,8 +344,6 @@ export class RoomsService {
       .from(roomMembers)
       .innerJoin(users, eq(roomMembers.userId, users.id))
       .where(eq(roomMembers.roomId, roomId));
-
-    return toRoom(row.room, members, row.role);
   }
 
   private async findMembership(roomId: string, userId: string): Promise<RoomRole | null> {

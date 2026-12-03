@@ -49,6 +49,62 @@ function makeService(roles: readonly (RoomRole | null)[]): {
   return { service, events };
 }
 
+/**
+ * Fake database for a successful join: it answers the four selects of `join` in order —
+ * room lookup, membership lookup, the refreshed room, and its members — and accepts an insert.
+ */
+function makeJoinDb(): Database {
+  let selectCall = 0;
+  const roomRow = {
+    id: ROOM_ID,
+    game: 'blackjack',
+    inviteCode: '01234567',
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  };
+  const memberRows = [
+    {
+      userId: INVITED.id,
+      name: INVITED.name,
+      role: 'invited',
+      joinedAt: new Date('2026-01-02T12:30:00.000Z'),
+    },
+  ];
+
+  return {
+    select: () => {
+      selectCall += 1;
+      const rows =
+        selectCall === 1
+          ? [{ id: ROOM_ID }]
+          : selectCall === 2
+            ? []
+            : selectCall === 3
+              ? [{ room: roomRow, role: 'invited' }]
+              : memberRows;
+      const query = {
+        from: () => query,
+        innerJoin: () => query,
+        where: () => (selectCall === 4 ? Promise.resolve(rows) : query),
+        limit: async () => rows,
+      };
+      return query;
+    },
+    insert: () => ({ values: async () => ({}) }),
+  } as unknown as Database;
+}
+
+test('join emits member_joined after the membership is inserted', async () => {
+  const roomEvents = new RoomEventsService();
+  const events: RoomEvent[] = [];
+  roomEvents.subscribe((event) => events.push(event));
+  const service = new RoomsService(makeJoinDb(), roomEvents);
+
+  const result = await service.join(INVITED, { inviteCode: '0123-4567' });
+
+  assert.equal(result.room.role, 'invited');
+  assert.deepEqual(events, [{ type: 'member_joined', roomId: ROOM_ID, userId: INVITED.id }]);
+});
+
 test('leave emits member_removed only after a successful delete', async () => {
   const { service, events } = makeService(['invited']);
   await service.leave(INVITED, ROOM_ID);

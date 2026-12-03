@@ -31,7 +31,7 @@ import type {
 import type { RoomMember } from '../api/rooms-api.js';
 import { type MessageKey, translateError } from '../i18n/i18n.js';
 import { useTranslation } from '../i18n/use-translation.js';
-import { refreshRoom } from '../rooms/rooms-slice.js';
+import { PresenceDot } from '../rooms/presence-dot.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
 import {
   connectionChanged,
@@ -143,6 +143,10 @@ interface BlackjackTableProps {
   readonly roomId: string;
   /** Members of the room; the owner may select any of them as the dealer, even offline. */
   readonly members: readonly RoomMember[];
+  /** Users with an open room socket, maintained by the room realtime channel. */
+  readonly onlineUserIds: readonly string[];
+  /** Presence is authoritative only while the room socket is open. */
+  readonly presenceKnown: boolean;
   /** Whether the current user owns the room and may change the dealer. */
   readonly isOwner: boolean;
   /** Opens the room's kick confirmation for an invited member. */
@@ -154,9 +158,18 @@ interface BlackjackTableProps {
  *
  * The component owns the room WebSocket: it connects on mount, mirrors socket events into the
  * `blackjack` slice and disconnects on unmount (leaving the room or going back). It renders the
- * authoritative `GameView` and sends player intents only; all rules stay on the server.
+ * authoritative `GameView` and sends player intents only; all rules stay on the server. The
+ * member list itself comes from the room channel, so the dealer selector stays current without
+ * an HTTP refresh.
  */
-export function BlackjackTable({ roomId, members, isOwner, onKickMember }: BlackjackTableProps) {
+export function BlackjackTable({
+  roomId,
+  members,
+  onlineUserIds,
+  presenceKnown,
+  isOwner,
+  onKickMember,
+}: BlackjackTableProps) {
   const dispatch = useAppDispatch();
   const { locale, t } = useTranslation();
   const game = useAppSelector((state) => state.blackjack.game);
@@ -175,12 +188,6 @@ export function BlackjackTable({ roomId, members, isOwner, onKickMember }: Black
       },
       onState: (state) => {
         dispatch(gameReceived(state));
-        // A newly connected member makes the server broadcast a fresh state to everyone.
-        // Reload the room in those phases where the dealer can be selected, so the owner's
-        // dealer list picks up members who joined while this screen stayed open.
-        if (state.phase === 'lobby' || state.phase === 'settled') {
-          void dispatch(refreshRoom(roomId));
-        }
       },
       onError: (socketError) => {
         dispatch(errorReceived(socketError));
@@ -290,12 +297,6 @@ export function BlackjackTable({ roomId, members, isOwner, onKickMember }: Black
 
   const setHands = (hands: number): void => {
     send({ event: 'set_hands', data: { hands } });
-  };
-
-  // Refresh right before the owner opens the list as well: a member could have joined while
-  // the table was in a phase that does not broadcast a state, or before this screen loaded.
-  const refreshMembers = (): void => {
-    void dispatch(refreshRoom(roomId));
   };
 
   const handOptions =
@@ -470,7 +471,6 @@ export function BlackjackTable({ roomId, members, isOwner, onKickMember }: Black
                 dealerIsMember={dealerIsMember}
                 canSelectDealer={canSelectDealer}
                 onSelectDealer={selectDealer}
-                onSelectOpen={refreshMembers}
               />
             ) : null}
 
@@ -485,6 +485,8 @@ export function BlackjackTable({ roomId, members, isOwner, onKickMember }: Black
               {game !== null ? (
                 <ParticipantsPanel
                   members={members}
+                  onlineUserIds={onlineUserIds}
+                  presenceKnown={presenceKnown}
                   dealerUserId={dealerPlayer?.userId ?? null}
                   dealerScore={dealerPlayer?.score ?? 0}
                   readyUserIds={game.readyUserIds}
@@ -659,6 +661,8 @@ function HelpButton({ label, ariaLabel }: HelpButtonProps) {
 
 interface ParticipantsPanelProps {
   readonly members: readonly RoomMember[];
+  readonly onlineUserIds: readonly string[];
+  readonly presenceKnown: boolean;
   readonly dealerUserId: string | null;
   readonly dealerScore: number;
   readonly readyUserIds: readonly string[];
@@ -671,6 +675,8 @@ interface ParticipantsPanelProps {
 /** Room members, their scores and readiness; shown in the right rail of the felt. */
 function ParticipantsPanel({
   members,
+  onlineUserIds,
+  presenceKnown,
   dealerUserId,
   dealerScore,
   readyUserIds,
@@ -681,6 +687,7 @@ function ParticipantsPanel({
 }: ParticipantsPanelProps) {
   const { t } = useTranslation();
   const ready = new Set(readyUserIds);
+  const online = new Set(onlineUserIds);
   const scoreByUser = new Map(scoreboard.map((entry) => [entry.userId, entry.score]));
 
   return (
@@ -698,6 +705,14 @@ function ParticipantsPanel({
           return (
             <li key={member.user.id} className="bj-participant">
               <div className="bj-participant__identity">
+                {presenceKnown ? (
+                  <PresenceDot
+                    online={online.has(member.user.id)}
+                    label={t(
+                      online.has(member.user.id) ? 'room.members.online' : 'room.members.offline',
+                    )}
+                  />
+                ) : null}
                 <span className="bj-participant__name">{member.user.name}</span>
                 {isDealer ? (
                   <Badge color="blue" size="xs" variant="light">
@@ -759,7 +774,6 @@ interface DealerInfoProps {
   readonly dealerIsMember: boolean;
   readonly canSelectDealer: boolean;
   readonly onSelectDealer: (userId: string | null) => void;
-  readonly onSelectOpen: () => void;
 }
 
 /** Dealer label, total, name/selector and bank shown in the top-left corner of the felt. */
@@ -773,7 +787,6 @@ function DealerInfo({
   dealerIsMember,
   canSelectDealer,
   onSelectDealer,
-  onSelectOpen,
 }: DealerInfoProps) {
   const { t } = useTranslation();
   const dealerOptions: ComboboxItem[] = members.map((member) => ({
@@ -810,7 +823,6 @@ function DealerInfo({
           data={dealerOptions}
           value={dealerPlayer?.userId ?? null}
           onChange={onSelectDealer}
-          onDropdownOpen={onSelectOpen}
           allowDeselect={false}
           maw={260}
           w="100%"

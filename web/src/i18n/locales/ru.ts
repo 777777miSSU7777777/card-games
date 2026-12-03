@@ -79,6 +79,8 @@ export const ru = {
   'room.inviteLink.copy': 'Копировать ссылку',
   'room.inviteLink.copied': 'Ссылка скопирована',
   'room.members.title': 'Участники',
+  'room.members.online': 'В сети',
+  'room.members.offline': 'Не в сети',
   'room.member.you': 'вы',
   'room.leave': 'Покинуть комнату',
   'room.delete': 'Удалить комнату',

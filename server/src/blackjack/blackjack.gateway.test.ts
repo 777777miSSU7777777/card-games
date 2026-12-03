@@ -252,6 +252,7 @@ test('an unrelated room or user event does not revoke a socket', async () => {
   const socket = new FakeSocket();
   await authenticate(gateway, socket);
 
+  events.emit({ type: 'member_joined', roomId: ROOM_ID, userId: 'other-user' });
   events.emit({ type: 'member_removed', roomId: ROOM_ID, userId: 'other-user' });
   events.emit({ type: 'room_deleted', roomId: 'other-room' });
   await flush();

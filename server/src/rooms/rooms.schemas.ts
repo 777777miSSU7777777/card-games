@@ -22,7 +22,14 @@ export const roomMemberParamsSchema = z.object({
   userId: z.uuid(),
 });
 
+/** First frame of the room WebSocket; the token is never put into the URL. */
+export const roomSocketAuthDataSchema = z.object({
+  token: z.string().min(1),
+  roomId: z.uuid(),
+});
+
 export type CreateRoomBody = z.infer<typeof createRoomBodySchema>;
 export type JoinRoomBody = z.infer<typeof joinRoomBodySchema>;
 export type RoomIdParams = z.infer<typeof roomIdParamsSchema>;
 export type RoomMemberParams = z.infer<typeof roomMemberParamsSchema>;
+export type RoomSocketAuthData = z.infer<typeof roomSocketAuthDataSchema>;

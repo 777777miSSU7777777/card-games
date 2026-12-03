@@ -98,11 +98,17 @@ export class BlackjackGateway
   }
 
   private handleRoomEvent(event: RoomEvent): void {
-    if (event.type === 'member_removed') {
-      this.revokeRoomSockets(event.roomId, event.userId, 'Room access revoked');
-      return;
+    switch (event.type) {
+      case 'member_joined':
+        // A new member opens the blackjack socket separately; that auth broadcasts the state.
+        return;
+      case 'member_removed':
+        this.revokeRoomSockets(event.roomId, event.userId, 'Room access revoked');
+        return;
+      case 'room_deleted':
+        this.revokeRoomSockets(event.roomId, null, 'Room was deleted');
+        return;
     }
-    this.revokeRoomSockets(event.roomId, null, 'Room was deleted');
   }
 
   /**

@@ -81,6 +81,8 @@ export const en: Record<MessageKey, string> = {
   'room.inviteLink.copy': 'Copy link',
   'room.inviteLink.copied': 'Link copied',
   'room.members.title': 'Members',
+  'room.members.online': 'Online',
+  'room.members.offline': 'Offline',
   'room.member.you': 'you',
   'room.leave': 'Leave room',
   'room.delete': 'Delete room',
