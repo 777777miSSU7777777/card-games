@@ -10,9 +10,9 @@ import {
 } from '@mantine/core';
 import { type FormEvent, useState } from 'react';
 import { translateError } from '../i18n/i18n.js';
-import { LanguageSwitcher } from '../i18n/language-switcher.js';
 import { useTranslation } from '../i18n/use-translation.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
+import { UiControls } from '../theme/ui-controls.js';
 import { bootstrap, clearError, login, register } from './auth-slice.js';
 import { getSessionToken } from './session-storage.js';
 
@@ -90,7 +90,7 @@ export function EntryScreen() {
           </Text>
         </Stack>
 
-        <LanguageSwitcher />
+        <UiControls />
 
         <SegmentedControl
           aria-label={t('auth.mode.label')}

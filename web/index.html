@@ -4,6 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>card-games</title>
+    <script>
+      // Apply the stored Mantine color scheme before styles load, so a dark-theme user
+      // does not see a light flash on startup. The key matches Mantine's storage manager.
+      (() => {
+        try {
+          const stored = localStorage.getItem('mantine-color-scheme-value');
+          const scheme =
+            stored === 'light' || stored === 'dark'
+              ? stored
+              : window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+          document.documentElement.setAttribute('data-mantine-color-scheme', scheme);
+        } catch {
+          // Storage may be unavailable; Mantine falls back to its own default.
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -8,6 +8,11 @@ export const ru = {
 
   'language.label': 'Язык интерфейса',
 
+  'theme.label': 'Тема интерфейса',
+  'theme.auto': 'Системная',
+  'theme.light': 'Светлая',
+  'theme.dark': 'Тёмная',
+
   'auth.title': 'Вход в card-games',
   'auth.subtitle': 'Создайте аккаунт по имени или войдите по восстановительному коду.',
   'auth.mode.label': 'Режим входа',

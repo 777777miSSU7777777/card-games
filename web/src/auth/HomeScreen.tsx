@@ -1,8 +1,8 @@
 import { Button, Divider, Group, Paper, Stack, Text, Title } from '@mantine/core';
-import { LanguageSwitcher } from '../i18n/language-switcher.js';
 import { useTranslation } from '../i18n/use-translation.js';
 import { RoomsPanel } from '../rooms/RoomsPanel.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
+import { UiControls } from '../theme/ui-controls.js';
 import { logout } from './auth-slice.js';
 
 /** Authenticated screen: greets the user, shows their rooms, and signs out locally. */
@@ -26,9 +26,9 @@ export function HomeScreen() {
       p="xl"
     >
       <Stack gap="lg">
-        <Group justify="space-between" align="flex-start" wrap="nowrap">
+        <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
           <Title order={1}>{t('home.title')}</Title>
-          <LanguageSwitcher />
+          <UiControls />
         </Group>
 
         <Text size="lg">{t('home.greeting', { name: user.name })}</Text>

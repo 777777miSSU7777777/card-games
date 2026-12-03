@@ -3,9 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { RoomMember } from '../api/rooms-api.js';
 import { BlackjackTable } from '../blackjack/BlackjackTable.js';
 import { translateError } from '../i18n/i18n.js';
-import { LanguageSwitcher } from '../i18n/language-switcher.js';
 import { useTranslation } from '../i18n/use-translation.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
+import { UiControls } from '../theme/ui-controls.js';
 import { formatInviteCode } from './invite-code.js';
 import { gameLabelKey, roleLabelKey } from './room-labels.js';
 import {
@@ -148,11 +148,11 @@ export function RoomScreen() {
   return (
     <Paper component="section" aria-label={gameName} withBorder radius="lg" shadow="sm" p="xl">
       <Stack gap="lg">
-        <Group justify="space-between" align="flex-start" wrap="nowrap">
+        <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
           <Button variant="subtle" onClick={() => dispatch(closeRoom())} disabled={pending}>
             {t('room.back')}
           </Button>
-          <LanguageSwitcher />
+          <UiControls />
         </Group>
 
         <Group justify="space-between" align="center" wrap="nowrap">

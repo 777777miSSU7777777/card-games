@@ -1,7 +1,7 @@
 import { Alert, Button, Code, CopyButton, Group, Paper, Stack, Text, Title } from '@mantine/core';
-import { LanguageSwitcher } from '../i18n/language-switcher.js';
 import { useTranslation } from '../i18n/use-translation.js';
 import { useAppDispatch } from '../store.js';
+import { UiControls } from '../theme/ui-controls.js';
 import { dismissRecoveryCode } from './auth-slice.js';
 
 interface RecoveryCodePanelProps {
@@ -29,9 +29,9 @@ export function RecoveryCodePanel({ recoveryCode }: RecoveryCodePanelProps) {
       p="xl"
     >
       <Stack gap="lg">
-        <Group justify="space-between" align="flex-start" wrap="nowrap">
+        <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
           <Title order={1}>{t('recovery.title')}</Title>
-          <LanguageSwitcher />
+          <UiControls />
         </Group>
 
         <Alert color="yellow" variant="light" title={t('recovery.warning.title')}>

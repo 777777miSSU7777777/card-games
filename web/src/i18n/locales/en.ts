@@ -10,6 +10,11 @@ export const en: Record<MessageKey, string> = {
 
   'language.label': 'Interface language',
 
+  'theme.label': 'Interface theme',
+  'theme.auto': 'System',
+  'theme.light': 'Light',
+  'theme.dark': 'Dark',
+
   'auth.title': 'Sign in to card-games',
   'auth.subtitle': 'Create an account with your name or sign in with a recovery code.',
   'auth.mode.label': 'Sign-in mode',
