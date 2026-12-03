@@ -10,3 +10,5 @@ coverage/
 .expo/
 .DS_Store
 *.log
+
+.agent-teams/
