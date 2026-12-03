@@ -52,7 +52,7 @@ export function App() {
   }
 
   return (
-    <Container size="sm" py="xl">
+    <Container size={selectedRoom === null ? 'sm' : 'xl'} py="xl">
       {content}
     </Container>
   );

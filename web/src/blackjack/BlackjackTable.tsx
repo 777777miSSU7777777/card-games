@@ -3,12 +3,10 @@ import {
   Badge,
   Button,
   type ComboboxItem,
-  Divider,
   Group,
   Loader,
   Paper,
   Select,
-  SimpleGrid,
   Stack,
   Text,
   Title,
@@ -28,6 +26,7 @@ import type {
   PlayerState,
   PlayerStatus,
   Rank,
+  ScoreboardEntry,
   Suit,
 } from '../api/blackjack-api.js';
 import type { RoomMember } from '../api/rooms-api.js';
@@ -43,6 +42,7 @@ import {
   resetBlackjack,
 } from './blackjack-slice.js';
 import { type BlackjackConnectionStatus, BlackjackSocket } from './blackjack-socket.js';
+import './blackjack-table.css';
 
 const CONNECTION_LABEL_KEYS: Record<BlackjackConnectionStatus, MessageKey> = {
   idle: 'blackjack.connection.idle',
@@ -147,14 +147,6 @@ function canSplitCards(hand: HandState): boolean {
     cardRankValue(first.rank) === cardRankValue(second.rank)
   );
 }
-
-const CARD_STYLE = {
-  width: 44,
-  height: 62,
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-} as const;
 
 interface BlackjackTableProps {
   readonly roomId: string;
@@ -311,11 +303,21 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
   };
 
   return (
-    <Paper component="section" aria-label={t('blackjack.title')} withBorder radius="md" p="md">
+    <Paper
+      component="section"
+      aria-label={t('blackjack.title')}
+      withBorder
+      radius="lg"
+      p="md"
+      className="blackjack-table"
+    >
       <Stack gap="lg">
-        <Stack gap="xs">
-          <Group justify="space-between" align="flex-start" gap="sm" wrap="wrap">
-            <Title order={2}>{t('blackjack.table.title')}</Title>
+        <header className="blackjack-table__header">
+          <div className="blackjack-table__title-row">
+            <div>
+              <Text className="blackjack-table__eyebrow">{t('blackjack.title')}</Text>
+              <Title order={2}>{t('blackjack.table.title')}</Title>
+            </div>
             <Badge
               color={CONNECTION_COLORS[connection]}
               variant="light"
@@ -325,7 +327,7 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
             >
               {t(CONNECTION_LABEL_KEYS[connection])}
             </Badge>
-          </Group>
+          </div>
 
           <Group gap="xs" wrap="wrap">
             <Badge variant="light">{t(PHASE_LABEL_KEYS[phase])}</Badge>
@@ -337,7 +339,7 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
           </Group>
 
           {game !== null ? (
-            <>
+            <div className="blackjack-table__rules">
               <Text size="sm" c="dimmed">
                 {t('blackjack.rules', {
                   bet: game.rules.bet,
@@ -351,13 +353,10 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
                   players: game.rules.maxPlayers,
                   hands: game.rules.maxHandsPerTable,
                 })}
-                {game.players.length > 0
-                  ? ` ${t('blackjack.handLimit', { limit: handLimit })}`
-                  : ''}
               </Text>
-            </>
+            </div>
           ) : null}
-        </Stack>
+        </header>
 
         {error !== null ? (
           <Alert
@@ -385,56 +384,59 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
           </Stack>
         ) : (
           <>
-            <DealerSection
-              dealer={game.dealer}
-              hasCards={dealerHasCards}
-              dealerPlayer={dealerPlayer}
-              members={members}
-              isOwner={isOwner}
-              isCurrentUserDealer={isDealerPlayer}
-              dealerIsMember={dealerIsMember}
-              canSelectDealer={canSelectDealer}
-              onSelectDealer={selectDealer}
-              onSelectOpen={refreshMembers}
-            />
+            <div className="blackjack-table__felt">
+              <DealerSection
+                dealer={game.dealer}
+                hasCards={dealerHasCards}
+                dealerPlayer={dealerPlayer}
+                members={members}
+                isOwner={isOwner}
+                isCurrentUserDealer={isDealerPlayer}
+                dealerIsMember={dealerIsMember}
+                canSelectDealer={canSelectDealer}
+                onSelectDealer={selectDealer}
+                onSelectOpen={refreshMembers}
+              />
 
-            <ReadinessSection
-              members={members}
-              dealerUserId={dealerPlayer?.userId ?? null}
-              readyUserIds={game.readyUserIds}
-              handSelections={handSelections}
-              currentUserId={currentUser?.id ?? null}
-              canSetReady={canSetReady}
-              canSetHands={canSetHands}
-              currentUserReady={currentUserReady}
-              maxHandsPerPlayer={game.rules.maxHandsPerPlayer}
-              onToggleReady={toggleReady}
-              onSetHands={setHands}
-            />
+              <div className="blackjack-table__divider" aria-hidden="true">
+                <span className="blackjack-table__divider-mark">{t('blackjack.title')}</span>
+              </div>
 
-            <Divider />
+              <section
+                className="blackjack-table__players"
+                aria-label={t('blackjack.players.title')}
+              >
+                <div className="blackjack-table__players-head">
+                  <span className="bj-eyebrow">{t('blackjack.players.title')}</span>
+                  {game.players.length > 0 ? (
+                    <Text size="sm" className="bj-muted">
+                      {t('blackjack.handLimit', { limit: handLimit })}
+                    </Text>
+                  ) : null}
+                </div>
 
-            <Stack component="section" aria-label={t('blackjack.players.title')} gap="sm">
-              <Title order={3}>{t('blackjack.players.title')}</Title>
-              {game.players.length === 0 ? (
-                <Text size="sm" c="dimmed">
-                  {t('blackjack.lobby.empty')}
-                </Text>
-              ) : (
-                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-                  {game.players.map((player) => (
-                    <PlayerArticle
-                      key={player.userId}
-                      player={player}
-                      isCurrentUser={player.userId === currentUser?.id}
-                      activeHandIndex={
-                        game.currentTurnUserId === player.userId ? game.currentTurnHandIndex : null
-                      }
-                    />
-                  ))}
-                </SimpleGrid>
-              )}
-            </Stack>
+                {game.players.length === 0 ? (
+                  <Text size="sm" className="bj-muted">
+                    {t('blackjack.lobby.empty')}
+                  </Text>
+                ) : (
+                  <div className="blackjack-table__seats">
+                    {game.players.map((player) => (
+                      <PlayerArticle
+                        key={player.userId}
+                        player={player}
+                        isCurrentUser={player.userId === currentUser?.id}
+                        activeHandIndex={
+                          game.currentTurnUserId === player.userId
+                            ? game.currentTurnHandIndex
+                            : null
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
 
             {isSittingOut ? (
               <Alert color="gray">{t('blackjack.sittingOut')}</Alert>
@@ -442,114 +444,156 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               <Alert color="blue">{t('blackjack.spectator')}</Alert>
             ) : null}
 
-            <Group role="group" aria-label={t('blackjack.actions')} gap="sm" wrap="wrap">
-              <Button
-                onClick={() => send({ event: 'start_round', data: {} })}
-                disabled={!canStartRound}
-              >
-                {t('blackjack.action.startRound')}
-              </Button>
+            <div className="blackjack-table__actionbar">
+              <span className="blackjack-table__action-label">{t('blackjack.actions')}</span>
+              <Group role="group" aria-label={t('blackjack.actions')} gap="sm" wrap="wrap">
+                <Button
+                  onClick={() => send({ event: 'start_round', data: {} })}
+                  disabled={!canStartRound}
+                >
+                  {t('blackjack.action.startRound')}
+                </Button>
 
-              {betweenRounds && !isDealerPlayer ? (
-                <Text size="sm" c="dimmed" w="100%">
-                  {t('blackjack.start.dealerOnly')}
-                </Text>
-              ) : null}
+                {betweenRounds && !isDealerPlayer ? (
+                  <Text size="sm" c="dimmed" w="100%">
+                    {t('blackjack.start.dealerOnly')}
+                  </Text>
+                ) : null}
 
-              {dealerTurn ? (
-                isDealerPlayer ? (
-                  <>
-                    <Text size="sm" c="dimmed" w="100%">
-                      {t('blackjack.dealer.soft17Hint')}
+                {dealerTurn ? (
+                  isDealerPlayer ? (
+                    <>
+                      <Text size="sm" c="dimmed" w="100%">
+                        {t('blackjack.dealer.soft17Hint')}
+                      </Text>
+                      <Button
+                        variant="light"
+                        onClick={() => sendDealerAction('dealer_hit')}
+                        disabled={!canDealerHit}
+                      >
+                        {t('blackjack.action.dealerHit')}
+                      </Button>
+                      <Button
+                        variant="light"
+                        color="gray"
+                        onClick={() => sendDealerAction('dealer_stand')}
+                      >
+                        {t('blackjack.action.dealerStand')}
+                      </Button>
+                    </>
+                  ) : (
+                    <Text size="sm" c="dimmed">
+                      {t('blackjack.dealer.waitingForDealer')}
                     </Text>
-                    <Button
-                      variant="light"
-                      onClick={() => sendDealerAction('dealer_hit')}
-                      disabled={!canDealerHit}
-                    >
-                      {t('blackjack.action.dealerHit')}
+                  )
+                ) : isDealerPlayer ? null : (
+                  <>
+                    <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
+                      {t('blackjack.action.hit')}
                     </Button>
                     <Button
                       variant="light"
                       color="gray"
-                      onClick={() => sendDealerAction('dealer_stand')}
+                      onClick={() => sendAction('stand')}
+                      disabled={!isMyTurn}
                     >
-                      {t('blackjack.action.dealerStand')}
+                      {t('blackjack.action.stand')}
+                    </Button>
+                    <Button
+                      variant="light"
+                      color="yellow"
+                      onClick={() => sendAction('double')}
+                      disabled={!canDouble}
+                    >
+                      {t('blackjack.action.double')}
+                    </Button>
+                    <Button
+                      variant="light"
+                      color="grape"
+                      onClick={() => sendAction('split')}
+                      disabled={!canSplit}
+                    >
+                      {t('blackjack.action.split')}
                     </Button>
                   </>
-                ) : (
-                  <Text size="sm" c="dimmed">
-                    {t('blackjack.dealer.waitingForDealer')}
-                  </Text>
-                )
-              ) : isDealerPlayer ? null : (
-                <>
-                  <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
-                    {t('blackjack.action.hit')}
-                  </Button>
-                  <Button
-                    variant="light"
-                    color="gray"
-                    onClick={() => sendAction('stand')}
-                    disabled={!isMyTurn}
-                  >
-                    {t('blackjack.action.stand')}
-                  </Button>
-                  <Button
-                    variant="light"
-                    color="yellow"
-                    onClick={() => sendAction('double')}
-                    disabled={!canDouble}
-                  >
-                    {t('blackjack.action.double')}
-                  </Button>
-                  <Button
-                    variant="light"
-                    color="grape"
-                    onClick={() => sendAction('split')}
-                    disabled={!canSplit}
-                  >
-                    {t('blackjack.action.split')}
-                  </Button>
-                </>
-              )}
-            </Group>
+                )}
+              </Group>
+            </div>
 
-            <Divider />
+            <div className="blackjack-table__panels">
+              <ReadinessSection
+                members={members}
+                dealerUserId={dealerPlayer?.userId ?? null}
+                readyUserIds={game.readyUserIds}
+                handSelections={handSelections}
+                currentUserId={currentUser?.id ?? null}
+                canSetReady={canSetReady}
+                canSetHands={canSetHands}
+                currentUserReady={currentUserReady}
+                maxHandsPerPlayer={game.rules.maxHandsPerPlayer}
+                onToggleReady={toggleReady}
+                onSetHands={setHands}
+              />
 
-            <Stack component="section" aria-label={t('blackjack.scoreboard.title')} gap="xs">
-              <Title order={3}>{t('blackjack.scoreboard.title')}</Title>
-              {playingScoreboard.length === 0 ? (
-                <Text size="sm" c="dimmed">
-                  {t('blackjack.scoreboard.empty')}
-                </Text>
-              ) : (
-                <Stack gap={6}>
-                  {playingScoreboard.map((entry) => (
-                    <Group key={entry.userId} justify="space-between" gap="sm" wrap="wrap">
-                      <Group gap="xs" wrap="wrap">
-                        <Text size="sm" fw={entry.userId === currentUser?.id ? 600 : 400}>
-                          {entry.name}
-                        </Text>
-                        {entry.userId === currentUser?.id ? (
-                          <Badge size="xs" variant="outline">
-                            {t('room.member.you')}
-                          </Badge>
-                        ) : null}
-                      </Group>
-                      <Text
-                        size="sm"
-                        fw={600}
-                        c={entry.score > 0 ? 'green.7' : entry.score < 0 ? 'red.7' : undefined}
-                      >
-                        {formatSigned(entry.score)}
-                      </Text>
-                    </Group>
-                  ))}
-                </Stack>
-              )}
-            </Stack>
+              <ScoreboardSection
+                scoreboard={playingScoreboard}
+                currentUserId={currentUser?.id ?? null}
+              />
+            </div>
           </>
+        )}
+      </Stack>
+    </Paper>
+  );
+}
+
+interface ScoreboardSectionProps {
+  readonly scoreboard: readonly ScoreboardEntry[];
+  readonly currentUserId: string | null;
+}
+
+/** Cumulative score panel shown next to readiness below the table. */
+function ScoreboardSection({ scoreboard, currentUserId }: ScoreboardSectionProps) {
+  const { t } = useTranslation();
+
+  return (
+    <Paper
+      component="section"
+      aria-label={t('blackjack.scoreboard.title')}
+      withBorder
+      radius="md"
+      p="md"
+    >
+      <Stack gap="xs">
+        <Title order={3}>{t('blackjack.scoreboard.title')}</Title>
+        {scoreboard.length === 0 ? (
+          <Text size="sm" c="dimmed">
+            {t('blackjack.scoreboard.empty')}
+          </Text>
+        ) : (
+          <Stack gap={6}>
+            {scoreboard.map((entry) => (
+              <Group key={entry.userId} justify="space-between" gap="sm" wrap="wrap">
+                <Group gap="xs" wrap="wrap">
+                  <Text size="sm" fw={entry.userId === currentUserId ? 600 : 400}>
+                    {entry.name}
+                  </Text>
+                  {entry.userId === currentUserId ? (
+                    <Badge size="xs" variant="outline">
+                      {t('room.member.you')}
+                    </Badge>
+                  ) : null}
+                </Group>
+                <Text
+                  size="sm"
+                  fw={600}
+                  c={entry.score > 0 ? 'green.7' : entry.score < 0 ? 'red.7' : undefined}
+                >
+                  {formatSigned(entry.score)}
+                </Text>
+              </Group>
+            ))}
+          </Stack>
         )}
       </Stack>
     </Paper>
@@ -733,53 +777,48 @@ function DealerSection({
   }
 
   return (
-    <Paper
-      component="section"
-      aria-label={t('blackjack.dealer.title')}
-      withBorder
-      radius="md"
-      p="md"
-    >
-      <Stack gap="sm">
-        <Group justify="space-between" gap="sm" wrap="wrap">
-          <Title order={3}>{t('blackjack.dealer.title')}</Title>
+    <section className="bj-dealer" aria-label={t('blackjack.dealer.title')}>
+      <div className="bj-dealer__meta">
+        <div className="bj-dealer__heading">
+          <span className="bj-eyebrow">{t('blackjack.dealer.title')}</span>
           {hasCards ? (
-            <Text size="sm" c="dimmed">
+            <span className="bj-dealer__total">
               {dealer.hidden
                 ? t('blackjack.dealer.visibleTotal', { total: dealer.total })
                 : t('blackjack.total', { total: dealer.total })}
-            </Text>
+            </span>
           ) : null}
-        </Group>
+        </div>
 
-        {isOwner ? (
+        {isOwner && canSelectDealer ? (
           <Select
+            className="bj-dealer__select"
             label={t('blackjack.dealer.selectLabel')}
             placeholder={t('blackjack.dealer.notSelected')}
             data={dealerOptions}
             value={dealerPlayer?.userId ?? null}
             onChange={onSelectDealer}
             onDropdownOpen={onSelectOpen}
-            disabled={!canSelectDealer}
             allowDeselect={false}
             maw={320}
+            w="100%"
           />
         ) : (
           <Text
             size="sm"
-            fw={dealerPlayer === null ? undefined : 600}
-            c={dealerPlayer === null ? 'dimmed' : undefined}
+            fw={dealerPlayer === null ? undefined : 700}
+            className={dealerPlayer === null ? 'bj-muted' : undefined}
           >
             {dealerPlayer === null ? t('blackjack.dealer.notSelected') : dealerPlayer.name}
           </Text>
         )}
 
         {dealerPlayer !== null ? (
-          <Group gap="sm" wrap="wrap">
+          <div className="bj-dealer__bank">
             <Text
               size="sm"
-              fw={600}
-              c={dealerPlayer.score > 0 ? 'green.7' : dealerPlayer.score < 0 ? 'red.7' : undefined}
+              fw={700}
+              c={dealerPlayer.score > 0 ? 'green.3' : dealerPlayer.score < 0 ? 'red.3' : 'gray.3'}
             >
               {t('blackjack.dealer.bank', { bank: formatSigned(dealerPlayer.score) })}
             </Text>
@@ -788,32 +827,35 @@ function DealerSection({
                 {t('blackjack.dealer.currentUser')}
               </Badge>
             ) : null}
-          </Group>
+          </div>
         ) : isOwner ? (
-          <Text size="sm" c="dimmed">
+          <Text size="sm" className="bj-muted">
             {t('blackjack.dealer.hint')}
           </Text>
         ) : null}
 
         {dealerPlayer !== null && !dealerIsMember ? (
-          <Text size="sm" c="red.7">
+          <Text size="sm" c="red.3">
             {isOwner ? t('blackjack.dealer.missingOwnerHint') : t('blackjack.dealer.missing')}
           </Text>
         ) : null}
+      </div>
 
+      <div className="bj-dealer__cards">
         {hasCards ? (
           <CardRow
             cards={dealer.cards}
             hidden={dealer.hidden}
             label={t('blackjack.cards.dealer')}
+            variant="dealer"
           />
         ) : (
-          <Text size="sm" c="dimmed">
+          <Text size="sm" className="bj-muted">
             {t('blackjack.dealer.empty')}
           </Text>
         )}
-      </Stack>
-    </Paper>
+      </div>
+    </section>
   );
 }
 
@@ -827,56 +869,53 @@ interface PlayerArticleProps {
 function PlayerArticle({ player, isCurrentUser, activeHandIndex }: PlayerArticleProps) {
   const { t } = useTranslation();
   const hasMultipleHands = player.hands.length > 1;
+  const isActingSeat = activeHandIndex !== null;
 
   return (
-    <Paper
-      component="article"
-      aria-label={player.name}
-      withBorder
-      radius="md"
-      p="sm"
-      style={activeHandIndex !== null ? { borderColor: 'var(--mantine-color-blue-6)' } : undefined}
-    >
-      <Stack gap="xs">
-        <Group justify="space-between" align="flex-start" gap="xs" wrap="wrap">
-          <Group gap="xs" wrap="wrap">
-            <Text fw={600}>{player.name}</Text>
-            {isCurrentUser ? (
-              <Badge size="xs" variant="outline">
-                {t('room.member.you')}
-              </Badge>
-            ) : null}
-          </Group>
-          <Group gap="xs" wrap="wrap">
-            {activeHandIndex !== null ? (
-              <Badge color="blue" size="sm">
-                {t('blackjack.turn')}
-              </Badge>
-            ) : null}
-            {hasMultipleHands ? (
-              <Badge size="sm" variant="light">
-                {t('blackjack.hands.count', {
-                  count: player.hands.length,
-                })}
-              </Badge>
-            ) : null}
-          </Group>
-        </Group>
+    <article className={`bj-seat${isActingSeat ? ' is-active' : ''}`} aria-label={player.name}>
+      <div className="bj-seat__head">
+        <div className="bj-seat__identity">
+          <Text fw={700}>{player.name}</Text>
+          {isCurrentUser ? (
+            <Badge size="xs" variant="light">
+              {t('room.member.you')}
+            </Badge>
+          ) : null}
+        </div>
+        <div className="bj-seat__badges">
+          {isActingSeat ? (
+            <Badge color="blue" size="sm" className="bj-turn-badge">
+              {t('blackjack.turn')}
+            </Badge>
+          ) : null}
+          {hasMultipleHands ? (
+            <Badge size="sm" variant="light">
+              {t('blackjack.hands.count', {
+                count: player.hands.length,
+              })}
+            </Badge>
+          ) : null}
+        </div>
+      </div>
 
-        <Stack gap="xs">
-          {player.hands.map((hand, handIndex) => (
+      <div className="bj-seat__hands">
+        {player.hands.map((hand, handIndex) => {
+          const firstCard = hand.cards[0];
+          const handKey =
+            firstCard === undefined ? `hand-${handIndex}` : `${firstCard.suit}-${firstCard.rank}`;
+          return (
             <HandArticle
-              key={hand.cards.map((card) => `${card.suit}-${card.rank}`).join('-')}
+              key={handKey}
               hand={hand}
               playerName={player.name}
               handIndex={handIndex}
               handCount={player.hands.length}
               isActive={activeHandIndex === handIndex}
             />
-          ))}
-        </Stack>
-      </Stack>
-    </Paper>
+          );
+        })}
+      </div>
+    </article>
   );
 }
 
@@ -896,54 +935,43 @@ function HandArticle({ hand, playerName, handIndex, handCount, isActive }: HandA
       : t('blackjack.cards.player', { name: playerName });
 
   return (
-    <Paper
-      withBorder
-      radius="sm"
-      p="xs"
-      style={isActive ? { borderColor: 'var(--mantine-color-blue-6)' } : undefined}
-    >
-      <Stack gap="xs">
-        <Group justify="space-between" gap="xs" wrap="wrap">
-          <Group gap="xs" wrap="wrap">
-            {handCount > 1 ? (
-              <Text size="xs" c="dimmed" fw={600}>
-                {t('blackjack.hand.label', { index: handIndex + 1, total: handCount })}
-              </Text>
-            ) : null}
-            {isActive ? (
-              <Badge color="blue" size="xs">
-                {t('blackjack.turn')}
-              </Badge>
-            ) : null}
-          </Group>
-          <Badge color={PLAYER_STATUS_COLORS[hand.status]} size="sm" variant="light">
-            {t(PLAYER_STATUS_LABEL_KEYS[hand.status])}
-          </Badge>
-        </Group>
-
-        <CardRow cards={hand.cards} label={cardsLabel} />
-
-        <Group gap="lg" wrap="wrap">
-          <Text size="sm">{t('blackjack.total', { total: hand.total })}</Text>
-          <Text size="sm">{t('blackjack.bet', { bet: hand.bet })}</Text>
-        </Group>
-
-        {hand.outcome !== null ? (
-          <Group gap="sm" wrap="wrap">
-            <Badge color={OUTCOME_COLORS[hand.outcome]} size="sm">
-              {t(OUTCOME_LABEL_KEYS[hand.outcome])}
-            </Badge>
-            <Text
-              size="sm"
-              fw={600}
-              c={hand.net > 0 ? 'green.7' : hand.net < 0 ? 'red.7' : 'dimmed'}
-            >
-              {t('blackjack.roundScore', { net: formatSigned(hand.net) })}
+    <div className={`bj-hand${isActive ? ' is-active' : ''}`}>
+      <div className="bj-hand__head">
+        <div className="bj-hand__label">
+          {handCount > 1 ? (
+            <Text size="xs" fw={700} className="bj-muted">
+              {t('blackjack.hand.label', { index: handIndex + 1, total: handCount })}
             </Text>
-          </Group>
-        ) : null}
-      </Stack>
-    </Paper>
+          ) : null}
+          {isActive ? (
+            <Badge color="blue" size="xs" className="bj-turn-badge">
+              {t('blackjack.turn')}
+            </Badge>
+          ) : null}
+        </div>
+        <Badge color={PLAYER_STATUS_COLORS[hand.status]} size="sm" variant="light">
+          {t(PLAYER_STATUS_LABEL_KEYS[hand.status])}
+        </Badge>
+      </div>
+
+      <CardRow cards={hand.cards} label={cardsLabel} />
+
+      <div className="bj-hand__stats">
+        <span>{t('blackjack.total', { total: hand.total })}</span>
+        <span>{t('blackjack.bet', { bet: hand.bet })}</span>
+      </div>
+
+      {hand.outcome !== null ? (
+        <div className="bj-hand__outcome">
+          <Badge color={OUTCOME_COLORS[hand.outcome]} size="sm">
+            {t(OUTCOME_LABEL_KEYS[hand.outcome])}
+          </Badge>
+          <Text size="sm" fw={700} c={hand.net > 0 ? 'green.3' : hand.net < 0 ? 'red.3' : 'gray.3'}>
+            {t('blackjack.roundScore', { net: formatSigned(hand.net) })}
+          </Text>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -951,70 +979,79 @@ interface CardRowProps {
   readonly cards: readonly Card[];
   readonly label: string;
   readonly hidden?: boolean;
+  readonly variant?: 'dealer' | 'player';
 }
 
-function CardRow({ cards, label, hidden = false }: CardRowProps) {
+function CardRow({ cards, label, hidden = false, variant = 'player' }: CardRowProps) {
   const { t } = useTranslation();
 
   return (
-    <Group gap={4} wrap="wrap" role="group" aria-label={label}>
-      {cards.map((card) => (
+    <fieldset className={`bj-card-row bj-card-row--${variant}`} aria-label={label}>
+      {cards.map((card, index) => (
         <PlayingCard
           key={`${card.suit}-${card.rank}`}
           card={card}
+          index={index}
           label={t('blackjack.card.aria', {
             rank: card.rank,
             suit: t(SUIT_LABEL_KEYS[card.suit]),
           })}
         />
       ))}
-      {hidden ? <FaceDownCard label={t('blackjack.card.back')} /> : null}
-    </Group>
+      {hidden ? <FaceDownCard index={cards.length} label={t('blackjack.card.back')} /> : null}
+    </fieldset>
   );
 }
 
 interface PlayingCardProps {
   readonly card: Card;
+  readonly index: number;
   readonly label: string;
 }
 
-function PlayingCard({ card, label }: PlayingCardProps) {
+function PlayingCard({ card, index, label }: PlayingCardProps) {
+  const symbol = SUIT_SYMBOLS[card.suit];
+
   return (
-    <Paper withBorder radius="sm" p={4} role="img" aria-label={label} style={CARD_STYLE}>
-      <Text
-        size="md"
-        fw={700}
-        lh={1}
-        c={RED_SUITS.has(card.suit) ? 'red.7' : undefined}
-        aria-hidden
-      >
-        {card.rank}
-        {SUIT_SYMBOLS[card.suit]}
-      </Text>
-    </Paper>
+    <div
+      className={`bj-card${RED_SUITS.has(card.suit) ? ' bj-card--red' : ''}`}
+      role="img"
+      aria-label={label}
+      style={{ animationDelay: cardDealDelay(index) }}
+    >
+      <span className="bj-card__corner" aria-hidden>
+        <span className="bj-card__rank">{card.rank}</span>
+        <span className="bj-card__suit">{symbol}</span>
+      </span>
+      <span className="bj-card__center" aria-hidden>
+        {symbol}
+      </span>
+    </div>
   );
 }
 
 interface FaceDownCardProps {
   readonly label: string;
+  readonly index: number;
 }
 
-function FaceDownCard({ label }: FaceDownCardProps) {
+function FaceDownCard({ label, index }: FaceDownCardProps) {
   return (
-    <Paper
-      withBorder
-      radius="sm"
-      p={4}
+    <div
+      className="bj-card bj-card--back"
       role="img"
       aria-label={label}
-      style={CARD_STYLE}
-      bg="var(--mantine-color-default-hover)"
-    >
-      <Text size="lg" fw={700} c="dimmed" aria-hidden>
-        ?
-      </Text>
-    </Paper>
+      style={{ animationDelay: cardDealDelay(index) }}
+    />
   );
+}
+
+const CARD_DEAL_STAGGER_MS = 55;
+const CARD_DEAL_STAGGER_LIMIT = 4;
+
+/** Staggers the deal animation, keeping long hands from waiting too long for the last card. */
+function cardDealDelay(index: number): string {
+  return `${Math.min(index, CARD_DEAL_STAGGER_LIMIT) * CARD_DEAL_STAGGER_MS}ms`;
 }
 
 function formatSigned(value: number): string {

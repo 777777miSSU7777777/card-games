@@ -1,0 +1,528 @@
+/*
+ * Blackjack table surface: a felt carpet with the dealer at the top and the players below.
+ * The component keeps all rules on the server; this file only owns presentation and motion.
+ */
+
+.blackjack-table {
+  --bj-felt: #0a5c35;
+  --bj-felt-dark: #06472a;
+  --bj-felt-light: #0f7a48;
+  --bj-ink: #f3fbf6;
+  --bj-muted: rgba(233, 247, 239, 0.66);
+  --bj-line: rgba(244, 224, 168, 0.22);
+  --bj-panel: rgba(2, 26, 16, 0.42);
+  --bj-panel-strong: rgba(1, 26, 17, 0.62);
+}
+
+.blackjack-table__header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.blackjack-table__title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.blackjack-table__eyebrow {
+  margin-bottom: 2px;
+  color: var(--mantine-color-dimmed);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.blackjack-table__rules {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Felt carpet
+ * ------------------------------------------------------------------------------------------- */
+
+.blackjack-table__felt {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(16px, 3vw, 30px);
+  border: 10px solid #4a2c17;
+  border-radius: 30px;
+  background-color: var(--bj-felt);
+  background-image:
+    radial-gradient(120% 80% at 50% -10%, rgba(255, 255, 255, 0.16), transparent 55%),
+    radial-gradient(120% 100% at 50% 115%, rgba(0, 0, 0, 0.55), transparent 60%),
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.022) 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.035) 0 1px, transparent 1px 4px),
+    linear-gradient(180deg, var(--bj-felt-light), var(--bj-felt-dark));
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 219, 149, 0.18),
+    inset 0 24px 60px rgba(0, 0, 0, 0.28),
+    inset 0 -30px 70px rgba(0, 0, 0, 0.45),
+    0 20px 40px rgba(0, 0, 0, 0.28);
+  color: var(--bj-ink);
+}
+
+/* Stitched inner rail, printed on the felt. */
+.blackjack-table__felt::before {
+  content: '';
+  position: absolute;
+  inset: 11px;
+  z-index: 0;
+  border: 1px dashed var(--bj-line);
+  border-radius: 18px;
+  pointer-events: none;
+}
+
+.blackjack-table__felt::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.05) 0.5px, transparent 0.5px);
+  background-size: 6px 6px;
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.blackjack-table__felt > * {
+  position: relative;
+  z-index: 1;
+}
+
+.bj-muted {
+  color: var(--bj-muted);
+}
+
+.bj-eyebrow {
+  color: rgba(244, 224, 168, 0.72);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Dealer zone (top of the table)
+ * ------------------------------------------------------------------------------------------- */
+
+.bj-dealer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 4px 0 10px;
+  text-align: center;
+}
+
+.bj-dealer__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: min(100%, 460px);
+}
+
+.bj-dealer__heading,
+.bj-dealer__bank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bj-dealer__total {
+  color: var(--bj-muted);
+  font-size: 12px;
+}
+
+.bj-dealer__select {
+  width: 100%;
+}
+
+.bj-dealer__select label {
+  color: var(--bj-ink);
+  font-size: 12px;
+}
+
+.bj-dealer__cards {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: clamp(76px, 9vw, 108px);
+  width: 100%;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Table divider and player zone (bottom of the table)
+ * ------------------------------------------------------------------------------------------- */
+
+.blackjack-table__divider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 4px 0 18px;
+}
+
+.blackjack-table__divider::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--bj-line) 15%,
+    var(--bj-line) 85%,
+    transparent
+  );
+}
+
+.blackjack-table__divider-mark {
+  position: relative;
+  padding: 0 12px;
+  background: transparent;
+  color: rgba(244, 224, 168, 0.5);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  text-shadow:
+    0 0 6px rgba(8, 70, 41, 0.95),
+    0 0 10px rgba(8, 70, 41, 0.95);
+  text-transform: uppercase;
+}
+
+.blackjack-table__players {
+  position: relative;
+}
+
+.blackjack-table__players-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.blackjack-table__seats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.bj-seat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid rgba(244, 224, 168, 0.16);
+  border-radius: 16px;
+  background: var(--bj-panel);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition:
+    border-color 220ms ease,
+    box-shadow 220ms ease,
+    background-color 220ms ease;
+}
+
+.bj-seat.is-active {
+  border-color: rgba(120, 210, 255, 0.72);
+  background: rgba(10, 52, 82, 0.42);
+  box-shadow:
+    0 0 0 1px rgba(120, 210, 255, 0.32),
+    0 0 24px rgba(84, 176, 255, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: bj-seat-glow 2.4s ease-in-out infinite;
+}
+
+.bj-seat__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bj-seat__identity,
+.bj-seat__badges,
+.bj-hand__label,
+.bj-hand__head,
+.bj-hand__outcome {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bj-hand__head,
+.bj-hand__outcome {
+  justify-content: space-between;
+}
+
+.bj-seat__hands {
+  display: grid;
+  gap: 8px;
+}
+
+.bj-hand {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.16);
+  transition:
+    border-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+.bj-hand.is-active {
+  border-color: rgba(120, 210, 255, 0.9);
+  animation: bj-hand-pulse 1.8s ease-in-out infinite;
+}
+
+.bj-hand__stats {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--bj-muted);
+  font-size: 12px;
+}
+
+.bj-hand__outcome {
+  justify-content: flex-start;
+  animation: bj-outcome-in 300ms ease-out both;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Cards
+ * ------------------------------------------------------------------------------------------- */
+
+.bj-card-row {
+  --bj-card-w: clamp(38px, 3vw, 48px);
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.bj-card-row--dealer {
+  --bj-card-w: clamp(54px, 4.6vw, 74px);
+  gap: 8px;
+}
+
+.bj-card {
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--bj-card-w);
+  aspect-ratio: 5 / 7;
+  border-radius: calc(var(--bj-card-w) * 0.11);
+  background: linear-gradient(160deg, #ffffff 0%, #f1f0ea 100%);
+  color: #1c2520;
+  box-shadow:
+    0 2px 0 rgba(0, 0, 0, 0.18),
+    0 6px 12px rgba(0, 0, 0, 0.28);
+  transform-origin: 50% 100%;
+  animation: bj-card-deal 420ms cubic-bezier(0.2, 0.7, 0.25, 1.15) both;
+}
+
+.bj-card--red {
+  color: #b3122b;
+}
+
+.bj-card__corner {
+  position: absolute;
+  top: 5%;
+  left: 8%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 0.95;
+  font-weight: 800;
+}
+
+.bj-card__rank {
+  font-size: calc(var(--bj-card-w) * 0.27);
+}
+
+.bj-card__suit {
+  font-size: calc(var(--bj-card-w) * 0.22);
+}
+
+.bj-card__center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 8%;
+  font-size: calc(var(--bj-card-w) * 0.52);
+  opacity: 0.92;
+}
+
+.bj-card--back {
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  background-color: #123a6b;
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.16) 0 2px,
+    transparent 2px 7px
+  );
+  box-shadow:
+    inset 0 0 0 3px #0a2342,
+    0 2px 0 rgba(0, 0, 0, 0.18),
+    0 6px 12px rgba(0, 0, 0, 0.28);
+}
+
+.bj-card--back::after {
+  content: '';
+  position: absolute;
+  inset: 18%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.18), transparent 65%);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Action bar and panels below the table
+ * ------------------------------------------------------------------------------------------- */
+
+.blackjack-table__actionbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--mantine-color-default-border, #ced4da);
+  border-radius: 14px;
+  background: var(--mantine-color-body, #ffffff);
+  box-shadow: var(--mantine-shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.1));
+}
+
+.blackjack-table__action-label {
+  color: var(--mantine-color-dimmed, #868e96);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.blackjack-table__panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Motion
+ * ------------------------------------------------------------------------------------------- */
+
+@keyframes bj-card-deal {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18px, -46px, 0) rotate(-9deg) scale(0.82);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes bj-seat-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(120, 210, 255, 0.28),
+      0 0 18px rgba(84, 176, 255, 0.2),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgba(120, 210, 255, 0.42),
+      0 0 30px rgba(84, 176, 255, 0.36),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+}
+
+@keyframes bj-hand-pulse {
+  0%,
+  100% {
+    box-shadow: inset 0 0 10px rgba(120, 210, 255, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px rgba(120, 210, 255, 0.18),
+      inset 0 0 22px rgba(120, 210, 255, 0.16);
+  }
+}
+
+@keyframes bj-turn-badge {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes bj-outcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.bj-turn-badge {
+  animation: bj-turn-badge 1.6s ease-in-out infinite;
+}
+
+@media (max-width: 48em) {
+  .blackjack-table__felt {
+    padding: 14px;
+    border-width: 6px;
+    border-radius: 20px;
+  }
+
+  .blackjack-table__divider {
+    margin-bottom: 14px;
+  }
+
+  .bj-card-row--dealer {
+    --bj-card-w: clamp(48px, 12vw, 62px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blackjack-table .bj-card,
+  .blackjack-table .bj-seat,
+  .blackjack-table .bj-hand,
+  .blackjack-table .bj-turn-badge,
+  .blackjack-table .bj-hand__outcome {
+    animation: none !important;
+    transition: none !important;
+  }
+}
