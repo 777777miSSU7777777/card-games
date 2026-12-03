@@ -26,13 +26,14 @@ import {
 } from './blackjack-labels';
 import { type BlackjackConnectionStatus, BlackjackSocket } from './blackjack-socket';
 import { CardRow } from './PlayingCard';
+import { TABLE_COLORS } from './table-theme';
 
 const CONNECTION_COLORS: Record<BlackjackConnectionStatus, string> = {
   idle: '#9ca3af',
-  connecting: '#d97706',
-  open: '#16a34a',
-  reconnecting: '#d97706',
-  closed: '#b3261e',
+  connecting: '#4dabf7',
+  open: '#51cf66',
+  reconnecting: '#fcc419',
+  closed: '#ff6b6b',
 };
 
 const STATUS_TONES: Record<PlayerStatus, BadgeTone> = {
@@ -70,6 +71,9 @@ export interface BlackjackScreenProps {
  * `GameView` and sends intents (`set_dealer`, `set_ready`, `set_hands`, `start_round`, player
  * and dealer actions). All rules and validation stay on the server. A terminal `4401` is
  * handed to `App`, which closes the room and the table together.
+ *
+ * Presentation follows the web felt (`web/src/blackjack`): a green carpet inside a wooden
+ * rail, dealer on top, the seats below the divider and the action bar underneath them.
  */
 export function BlackjackScreen({
   locale,
@@ -241,9 +245,133 @@ export function BlackjackScreen({
     send({ event: action, data: {} });
   }
 
+  const actionBar = (
+    <View style={styles.actionBar}>
+      <View style={styles.actionHead}>
+        <Text style={styles.actionTitle}>{translate(locale, 'blackjack.actions')}</Text>
+      </View>
+
+      <View style={styles.actionButtons}>
+        {isDealerPlayer ? (
+          <ActionButton
+            label={translate(locale, 'blackjack.action.startRound')}
+            onPress={() => send({ event: 'start_round', data: {} })}
+            disabled={!canStartRound}
+            tone="blue"
+            filled
+          />
+        ) : null}
+
+        {dealerTurn ? (
+          isDealerPlayer ? (
+            <>
+              <Text style={styles.actionHint}>
+                {translate(locale, 'blackjack.dealer.soft17Hint')}
+              </Text>
+              <ActionButton
+                label={translate(locale, 'blackjack.action.dealerHit')}
+                onPress={() => sendDealerAction('dealer_hit')}
+                disabled={!canDealerHit}
+              />
+              <ActionButton
+                label={translate(locale, 'blackjack.action.dealerStand')}
+                onPress={() => sendDealerAction('dealer_stand')}
+                disabled={!isDealerDecision}
+                tone="gray"
+              />
+            </>
+          ) : (
+            <Text style={styles.actionHint}>
+              {translate(locale, 'blackjack.dealer.waitingForDealer')}
+            </Text>
+          )
+        ) : isDealerPlayer ? (
+          !betweenRounds ? (
+            <Text style={styles.actionHint}>
+              {translate(locale, 'blackjack.dealer.waitingPlayers')}
+            </Text>
+          ) : null
+        ) : (
+          <>
+            <ActionButton
+              label={translate(locale, 'blackjack.action.hit')}
+              onPress={() => sendAction('hit')}
+              disabled={!isMyTurn}
+            />
+            <ActionButton
+              label={translate(locale, 'blackjack.action.stand')}
+              onPress={() => sendAction('stand')}
+              disabled={!isMyTurn}
+              tone="gray"
+            />
+            <ActionButton
+              label={translate(locale, 'blackjack.action.double')}
+              onPress={() => sendAction('double')}
+              disabled={!canDouble}
+              tone="yellow"
+            />
+            <ActionButton
+              label={translate(locale, 'blackjack.action.split')}
+              onPress={() => sendAction('split')}
+              disabled={!canSplit}
+              tone="grape"
+            />
+          </>
+        )}
+      </View>
+
+      {canSetHands || canSetReady ? (
+        <View style={styles.readyControls}>
+          <Text style={styles.readyLabel}>{translate(locale, 'blackjack.hands.selectLabel')}</Text>
+          <View style={styles.handsChips}>
+            {handOptions.map((hands) => {
+              const isSelected = hands === currentUserSelection;
+              return (
+                <Pressable
+                  key={hands}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected, disabled: !canSetHands }}
+                  disabled={!canSetHands}
+                  onPress={() => chooseHands(hands)}
+                  style={({ pressed }) => [
+                    styles.handsChip,
+                    isSelected ? styles.handsChipSelected : null,
+                    pressed && canSetHands ? styles.handsChipPressed : null,
+                    !canSetHands ? styles.chipDisabled : null,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.handsChipLabel,
+                      isSelected ? styles.handsChipLabelSelected : null,
+                    ]}
+                  >
+                    {hands === 0 ? translate(locale, 'blackjack.hands.skip') : String(hands)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {canSetReady ? (
+            <ActionButton
+              label={translate(
+                locale,
+                currentUserReady ? 'blackjack.ready.unmark' : 'blackjack.ready.mark',
+              )}
+              onPress={toggleReady}
+              disabled={!canSetReady}
+              tone={currentUserReady ? 'gray' : 'green'}
+              filled={!currentUserReady}
+            />
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <View style={styles.header}>
+      <View style={styles.topBar}>
         <Pressable
           accessibilityRole="button"
           onPress={onBack}
@@ -253,23 +381,6 @@ export function BlackjackScreen({
           <Text style={styles.backLabel}>{translate(locale, 'room.back')}</Text>
         </Pressable>
         <Text style={styles.title}>{translate(locale, 'blackjack.title')}</Text>
-      </View>
-
-      <View style={styles.statusRow}>
-        <View style={[styles.connectionDot, { backgroundColor: CONNECTION_COLORS[connection] }]} />
-        <Text style={styles.statusText}>
-          {translate(locale, CONNECTION_LABEL_KEYS[connection])}
-        </Text>
-        <Text style={styles.statusText}>·</Text>
-        <Text style={styles.statusText}>{translate(locale, PHASE_LABEL_KEYS[phase])}</Text>
-        {game !== null && game.round > 0 ? (
-          <>
-            <Text style={styles.statusText}>·</Text>
-            <Text style={styles.statusText}>
-              {translate(locale, 'blackjack.round', { round: game.round })}
-            </Text>
-          </>
-        ) : null}
       </View>
 
       {errorKey !== null ? (
@@ -289,327 +400,89 @@ export function BlackjackScreen({
         </View>
       ) : null}
 
-      {game === null ? (
-        <View style={styles.loadingCard}>
-          {connection === 'closed' ? (
-            <Text style={styles.muted}>{translate(locale, 'blackjack.unavailable')}</Text>
-          ) : (
-            <>
-              <ActivityIndicator size="small" color="#2563eb" />
-              <Text style={styles.muted}>{translate(locale, 'blackjack.waiting')}</Text>
-            </>
-          )}
+      <View style={styles.felt}>
+        <View pointerEvents="none" style={styles.feltRail} />
+        <View pointerEvents="none" style={styles.feltGlow} />
+
+        <View style={styles.feltHeader}>
+          {game !== null ? (
+            <DealerInfo
+              locale={locale}
+              dealer={game.dealer}
+              hasCards={dealerHasCards}
+              dealerPlayer={dealerPlayer}
+              members={room.members}
+              onlineUserIds={onlineUserIds}
+              presenceKnown={presenceKnown}
+              isOwner={isOwner}
+              isCurrentUserDealer={isDealerPlayer}
+              dealerIsMember={dealerIsMember}
+              canSelectDealer={canSelectDealer}
+              onSelectDealer={selectDealer}
+            />
+          ) : null}
+          <TableStatus
+            locale={locale}
+            connection={connection}
+            phase={phase}
+            round={game?.round ?? 0}
+          />
         </View>
-      ) : (
-        <>
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>{translate(locale, 'blackjack.dealer.title')}</Text>
-              {dealerHasCards ? (
-                <Text style={styles.sectionMeta}>
-                  {game.dealer.hidden
-                    ? translate(locale, 'blackjack.dealer.visibleTotal', {
-                        total: game.dealer.total,
-                      })
-                    : translate(locale, 'blackjack.total', { total: game.dealer.total })}
-                </Text>
-              ) : null}
-            </View>
 
-            {dealerHasCards ? (
-              <CardRow
-                cards={game.dealer.cards}
-                label={translate(locale, 'blackjack.cards.dealer')}
-                hiddenLabel={translate(locale, 'blackjack.card.back')}
-                hidden={game.dealer.hidden}
-              />
+        {game === null ? (
+          <View style={styles.loadingCard}>
+            {connection === 'closed' ? (
+              <Text style={styles.muted}>{translate(locale, 'blackjack.unavailable')}</Text>
             ) : (
-              <Text style={styles.muted}>{translate(locale, 'blackjack.dealer.empty')}</Text>
-            )}
-
-            <View style={styles.dealerLine}>
-              {dealerPlayer === null ? (
-                <Text style={styles.muted}>
-                  {translate(locale, 'blackjack.dealer.notSelected')}
-                </Text>
-              ) : (
-                <Text style={styles.dealerName}>{dealerPlayer.name}</Text>
-              )}
-              {isDealerPlayer ? (
-                <Badge label={translate(locale, 'blackjack.dealer.currentUser')} tone="blue" />
-              ) : null}
-            </View>
-
-            {dealerPlayer !== null ? (
-              <Text style={styles.muted}>
-                {translate(locale, 'blackjack.dealer.bank', {
-                  bank: formatSigned(dealerPlayer.score),
-                })}
-              </Text>
-            ) : null}
-
-            {dealerPlayer !== null && !dealerIsMember ? (
-              <Text style={styles.inlineError}>
-                {translate(
-                  locale,
-                  isOwner ? 'blackjack.dealer.missingOwnerHint' : 'blackjack.dealer.missing',
-                )}
-              </Text>
-            ) : null}
-
-            {canSelectDealer ? (
               <>
-                <Text style={styles.label}>
-                  {translate(locale, 'blackjack.dealer.selectLabel')}
-                </Text>
-                <View style={styles.chipRow}>
-                  {room.members.map((member) => {
-                    const isSelected = member.user.id === dealerPlayer?.userId;
-                    const isOnline = onlineUsers.has(member.user.id);
-                    return (
-                      <Pressable
-                        key={member.user.id}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: isSelected }}
-                        onPress={() => selectDealer(member.user.id)}
-                        style={({ pressed }) => [
-                          styles.chip,
-                          isSelected ? styles.chipSelected : null,
-                          pressed ? styles.chipPressed : null,
-                        ]}
-                      >
-                        {presenceKnown ? (
-                          <PresenceDot
-                            online={isOnline}
-                            label={translate(
-                              locale,
-                              isOnline ? 'room.members.online' : 'room.members.offline',
-                            )}
-                          />
-                        ) : null}
-                        <Text
-                          style={[styles.chipLabel, isSelected ? styles.chipLabelSelected : null]}
-                          numberOfLines={1}
-                        >
-                          {member.user.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                <ActivityIndicator size="small" color={TABLE_COLORS.gold} />
+                <Text style={styles.muted}>{translate(locale, 'blackjack.waiting')}</Text>
               </>
-            ) : dealerPlayer === null && isOwner ? (
-              <Text style={styles.muted}>{translate(locale, 'blackjack.dealer.hint')}</Text>
-            ) : null}
-          </View>
-
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>
-                {translate(locale, 'blackjack.players.title')}
-              </Text>
-              {game.players.length > 0 ? (
-                <Text style={styles.sectionMeta}>
-                  {translate(locale, 'blackjack.handLimit', { limit: handLimit })}
-                </Text>
-              ) : null}
-            </View>
-
-            {game.players.length === 0 ? (
-              <Text style={styles.muted}>{translate(locale, 'blackjack.lobby.empty')}</Text>
-            ) : (
-              game.players.map((player) => (
-                <PlayerBlock
-                  key={player.userId}
-                  locale={locale}
-                  player={player}
-                  currentUserId={currentUserId}
-                  activeHandIndex={
-                    game.currentTurnUserId === player.userId ? game.currentTurnHandIndex : null
-                  }
-                />
-              ))
             )}
           </View>
+        ) : (
+          <>
+            <DealerCards locale={locale} dealer={game.dealer} hasCards={dealerHasCards} />
 
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>{translate(locale, 'blackjack.actions')}</Text>
+            <TableDivider locale={locale} />
 
-            {isDealerPlayer ? (
-              <>
-                {betweenRounds ? (
-                  <View style={styles.actionRow}>
-                    <ActionButton
-                      label={translate(locale, 'blackjack.action.startRound')}
-                      onPress={() => send({ event: 'start_round', data: {} })}
-                      disabled={!canStartRound}
-                      variant="primary"
-                    />
-                  </View>
-                ) : null}
+            <PlayersBlock
+              locale={locale}
+              game={game}
+              currentUserId={currentUserId}
+              handLimit={handLimit}
+            />
 
-                {dealerTurn ? (
-                  <>
-                    <Text style={styles.hint}>
-                      {translate(locale, 'blackjack.dealer.soft17Hint')}
-                    </Text>
-                    <View style={styles.actionRow}>
-                      <ActionButton
-                        label={translate(locale, 'blackjack.action.dealerHit')}
-                        onPress={() => sendDealerAction('dealer_hit')}
-                        disabled={!canDealerHit}
-                      />
-                      <ActionButton
-                        label={translate(locale, 'blackjack.action.dealerStand')}
-                        onPress={() => sendDealerAction('dealer_stand')}
-                        disabled={!isDealerDecision}
-                      />
-                    </View>
-                  </>
-                ) : null}
+            <MyHandPeek
+              locale={locale}
+              player={currentPlayer}
+              activeHandIndex={myActiveHandIndex}
+            />
 
-                {!betweenRounds && !dealerTurn ? (
-                  <Text style={styles.muted}>
-                    {translate(locale, 'blackjack.dealer.waitingPlayers')}
-                  </Text>
-                ) : null}
-              </>
-            ) : (
-              <>
-                {betweenRounds ? (
-                  <>
-                    <Text style={styles.label}>
-                      {translate(locale, 'blackjack.hands.selectLabel')}
-                    </Text>
-                    <View style={styles.chipRow}>
-                      {handOptions.map((hands) => {
-                        const isSelected = hands === currentUserSelection;
-                        return (
-                          <Pressable
-                            key={hands}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: isSelected }}
-                            disabled={!canSetHands}
-                            onPress={() => chooseHands(hands)}
-                            style={({ pressed }) => [
-                              styles.chip,
-                              isSelected ? styles.chipSelected : null,
-                              pressed && canSetHands ? styles.chipPressed : null,
-                              !canSetHands ? styles.chipDisabled : null,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.chipLabel,
-                                isSelected ? styles.chipLabelSelected : null,
-                              ]}
-                            >
-                              {hands === 0
-                                ? translate(locale, 'blackjack.hands.skip')
-                                : String(hands)}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-
-                    <View style={styles.actionRow}>
-                      <ActionButton
-                        label={translate(
-                          locale,
-                          currentUserReady ? 'blackjack.ready.unmark' : 'blackjack.ready.mark',
-                        )}
-                        onPress={toggleReady}
-                        disabled={!canSetReady}
-                        variant={currentUserReady ? 'secondary' : 'primary'}
-                      />
-                    </View>
-                  </>
-                ) : null}
-
-                {dealerTurn ? (
-                  <Text style={styles.muted}>
-                    {translate(locale, 'blackjack.dealer.waitingForDealer')}
-                  </Text>
-                ) : null}
-
-                {!betweenRounds && !dealerTurn ? (
-                  <View style={styles.actionRow}>
-                    <ActionButton
-                      label={translate(locale, 'blackjack.action.hit')}
-                      onPress={() => sendAction('hit')}
-                      disabled={!isMyTurn}
-                    />
-                    <ActionButton
-                      label={translate(locale, 'blackjack.action.stand')}
-                      onPress={() => sendAction('stand')}
-                      disabled={!isMyTurn}
-                    />
-                    <ActionButton
-                      label={translate(locale, 'blackjack.action.double')}
-                      onPress={() => sendAction('double')}
-                      disabled={!canDouble}
-                    />
-                    <ActionButton
-                      label={translate(locale, 'blackjack.action.split')}
-                      onPress={() => sendAction('split')}
-                      disabled={!canSplit}
-                    />
-                  </View>
-                ) : null}
-              </>
-            )}
+            {actionBar}
 
             {isSittingOut ? (
-              <Text style={styles.notice}>{translate(locale, 'blackjack.sittingOut')}</Text>
+              <Notice text={translate(locale, 'blackjack.sittingOut')} tone="gold" />
             ) : isSpectator ? (
-              <Text style={styles.notice}>{translate(locale, 'blackjack.spectator')}</Text>
+              <Notice text={translate(locale, 'blackjack.spectator')} tone="blue" />
             ) : null}
-          </View>
+          </>
+        )}
+      </View>
 
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>{translate(locale, 'room.membersTitle')}</Text>
-            <View style={styles.card}>
-              {room.members.map((member, index) => (
-                <ParticipantRow
-                  key={member.user.id}
-                  locale={locale}
-                  member={member}
-                  game={game}
-                  dealerPlayerId={dealerPlayer?.userId ?? null}
-                  dealerScore={dealerPlayer?.score ?? 0}
-                  currentUserId={currentUserId}
-                  isOnline={onlineUsers.has(member.user.id)}
-                  presenceKnown={presenceKnown}
-                  score={scoreByUser.get(member.user.id) ?? 0}
-                  isFirst={index === 0}
-                />
-              ))}
-            </View>
-          </View>
-
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>
-              {translate(locale, 'blackjack.scoreboard.title')}
-            </Text>
-            {playingScoreboard.length === 0 ? (
-              <Text style={styles.muted}>{translate(locale, 'blackjack.scoreboard.empty')}</Text>
-            ) : (
-              <View style={styles.card}>
-                {playingScoreboard.map((entry, index) => (
-                  <View
-                    key={entry.userId}
-                    style={[styles.scoreRow, index > 0 ? styles.rowDivider : null]}
-                  >
-                    <Text style={styles.scoreName} numberOfLines={1}>
-                      {entry.name}
-                    </Text>
-                    <Text style={styles.scoreValue}>{formatSigned(entry.score)}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-          </View>
+      {game !== null ? (
+        <>
+          <ParticipantsPanel
+            locale={locale}
+            members={room.members}
+            onlineUserIds={onlineUserIds}
+            presenceKnown={presenceKnown}
+            dealerPlayer={dealerPlayer}
+            readyUserIds={game.readyUserIds}
+            handSelections={game.handSelections}
+            scoreByUser={scoreByUser}
+            currentUserId={currentUserId}
+          />
 
           <View style={styles.rulesCard}>
             <Text style={styles.rulesText}>
@@ -628,49 +501,276 @@ export function BlackjackScreen({
             </Text>
           </View>
         </>
-      )}
+      ) : null}
     </ScrollView>
   );
 }
 
-interface PlayerBlockProps {
+interface TableStatusProps {
   readonly locale: Locale;
-  readonly player: PlayerState;
-  readonly currentUserId: string;
-  readonly activeHandIndex: number | null;
+  readonly connection: BlackjackConnectionStatus;
+  readonly phase: Phase;
+  readonly round: number;
 }
 
-/** One player seat with all hands and their public per-hand values. */
-function PlayerBlock({ locale, player, currentUserId, activeHandIndex }: PlayerBlockProps) {
+/** Live connection, phase and round, printed on the felt next to the dealer. */
+function TableStatus({ locale, connection, phase, round }: TableStatusProps) {
   return (
-    <View style={styles.playerCard}>
-      <View style={styles.playerHeader}>
-        <Text style={styles.playerName} numberOfLines={1}>
-          {player.name}
+    <View style={styles.statusBlock}>
+      <View style={styles.statusLine}>
+        <View style={[styles.connectionDot, { backgroundColor: CONNECTION_COLORS[connection] }]} />
+        <Text style={styles.statusText}>
+          {translate(locale, CONNECTION_LABEL_KEYS[connection])}
         </Text>
-        {player.userId === currentUserId ? (
-          <Badge label={translate(locale, 'room.member.you')} tone="gray" />
+        <Text style={styles.statusSep}>·</Text>
+        <Text style={styles.statusText}>{translate(locale, PHASE_LABEL_KEYS[phase])}</Text>
+        {round > 0 ? (
+          <>
+            <Text style={styles.statusSep}>·</Text>
+            <Text style={styles.statusText}>{translate(locale, 'blackjack.round', { round })}</Text>
+          </>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+interface DealerInfoProps {
+  readonly locale: Locale;
+  readonly dealer: GameView['dealer'];
+  readonly hasCards: boolean;
+  readonly dealerPlayer: GameView['dealerPlayer'];
+  readonly members: readonly RoomMember[];
+  readonly onlineUserIds: readonly string[];
+  readonly presenceKnown: boolean;
+  readonly isOwner: boolean;
+  readonly isCurrentUserDealer: boolean;
+  readonly dealerIsMember: boolean;
+  readonly canSelectDealer: boolean;
+  readonly onSelectDealer: (userId: string) => void;
+}
+
+/** Dealer name, hand total, bank and (for the owner) the member picker. */
+function DealerInfo({
+  locale,
+  dealer,
+  hasCards,
+  dealerPlayer,
+  members,
+  onlineUserIds,
+  presenceKnown,
+  isOwner,
+  isCurrentUserDealer,
+  dealerIsMember,
+  canSelectDealer,
+  onSelectDealer,
+}: DealerInfoProps) {
+  const online = new Set(onlineUserIds);
+  const bankScore = dealerPlayer?.score ?? 0;
+  const bankTone =
+    bankScore > 0 ? styles.bankPositive : bankScore < 0 ? styles.bankNegative : styles.bankNeutral;
+
+  return (
+    <View style={styles.dealerInfo}>
+      <View style={styles.eyebrowRow}>
+        <Text style={styles.eyebrow}>{translate(locale, 'blackjack.dealer.title')}</Text>
+        {hasCards ? (
+          <Text style={styles.dealerTotal}>
+            {dealer.hidden
+              ? translate(locale, 'blackjack.dealer.visibleTotal', { total: dealer.total })
+              : translate(locale, 'blackjack.total', { total: dealer.total })}
+          </Text>
         ) : null}
       </View>
 
-      {player.hands.map((hand, handIndex) => {
-        const firstCard = hand.cards[0];
-        const handKey =
-          firstCard === undefined
-            ? `${player.userId}-${hand.total}`
-            : `${player.userId}-${firstCard.suit}-${firstCard.rank}`;
-        return (
-          <HandBlock
-            key={handKey}
-            locale={locale}
-            hand={hand}
-            playerName={player.name}
-            handIndex={handIndex}
-            handCount={player.hands.length}
-            isActive={activeHandIndex === handIndex}
-          />
-        );
-      })}
+      {canSelectDealer ? (
+        <View style={styles.chipRow}>
+          {members.map((member) => {
+            const isSelected = member.user.id === dealerPlayer?.userId;
+            const isOnline = online.has(member.user.id);
+            return (
+              <Pressable
+                key={member.user.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
+                onPress={() => onSelectDealer(member.user.id)}
+                style={({ pressed }) => [
+                  styles.chip,
+                  isSelected ? styles.chipSelected : null,
+                  pressed ? styles.chipPressed : null,
+                ]}
+              >
+                {presenceKnown ? (
+                  <PresenceDot
+                    online={isOnline}
+                    label={translate(
+                      locale,
+                      isOnline ? 'room.members.online' : 'room.members.offline',
+                    )}
+                  />
+                ) : null}
+                <Text
+                  style={[styles.chipLabel, isSelected ? styles.chipLabelSelected : null]}
+                  numberOfLines={1}
+                >
+                  {member.user.name}
+                </Text>
+              </Pressable>
+            );
+          })}
+          {dealerPlayer !== null && !dealerIsMember ? (
+            <View style={[styles.chip, styles.chipMissing]}>
+              <Text style={styles.chipLabel} numberOfLines={1}>
+                {dealerPlayer.name}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : (
+        <Text style={dealerPlayer === null ? styles.muted : styles.dealerName}>
+          {dealerPlayer === null
+            ? translate(locale, 'blackjack.dealer.notSelected')
+            : dealerPlayer.name}
+        </Text>
+      )}
+
+      {dealerPlayer !== null ? (
+        <View style={styles.bankRow}>
+          <Text style={[styles.bankText, bankTone]}>
+            {translate(locale, 'blackjack.dealer.bank', {
+              bank: formatSigned(dealerPlayer.score),
+            })}
+          </Text>
+          {isCurrentUserDealer ? (
+            <Badge label={translate(locale, 'blackjack.dealer.currentUser')} tone="blue" />
+          ) : null}
+        </View>
+      ) : isOwner ? (
+        <Text style={styles.muted}>{translate(locale, 'blackjack.dealer.hint')}</Text>
+      ) : null}
+
+      {dealerPlayer !== null && !dealerIsMember ? (
+        <Text style={styles.inlineError}>
+          {translate(
+            locale,
+            isOwner ? 'blackjack.dealer.missingOwnerHint' : 'blackjack.dealer.missing',
+          )}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+interface DealerCardsProps {
+  readonly locale: Locale;
+  readonly dealer: GameView['dealer'];
+  readonly hasCards: boolean;
+}
+
+/** Dealer hand centered below the felt header. */
+function DealerCards({ locale, dealer, hasCards }: DealerCardsProps) {
+  return (
+    <View style={styles.dealerCards}>
+      {hasCards ? (
+        <CardRow
+          cards={dealer.cards}
+          hidden={dealer.hidden}
+          label={translate(locale, 'blackjack.cards.dealer')}
+          hiddenLabel={translate(locale, 'blackjack.card.back')}
+          variant="dealer"
+        />
+      ) : (
+        <Text style={styles.muted}>{translate(locale, 'blackjack.dealer.empty')}</Text>
+      )}
+    </View>
+  );
+}
+
+/** Printed divider between the dealer and the player seats. */
+function TableDivider({ locale }: { readonly locale: Locale }) {
+  return (
+    <View style={styles.divider}>
+      <View style={styles.dividerLine} />
+      <Text style={styles.dividerMark}>{translate(locale, 'blackjack.title').toUpperCase()}</Text>
+      <View style={styles.dividerLine} />
+    </View>
+  );
+}
+
+interface PlayersBlockProps {
+  readonly locale: Locale;
+  readonly game: GameView;
+  readonly currentUserId: string;
+  readonly handLimit: number;
+}
+
+/** Horizontally scrollable strip of player seats, mirroring the web table. */
+function PlayersBlock({ locale, game, currentUserId, handLimit }: PlayersBlockProps) {
+  return (
+    <View style={styles.playersSection}>
+      <View style={styles.sectionHead}>
+        <Text style={styles.eyebrow}>{translate(locale, 'blackjack.players.title')}</Text>
+        {game.players.length > 0 ? (
+          <Text style={styles.muted}>
+            {translate(locale, 'blackjack.handLimit', { limit: handLimit })}
+          </Text>
+        ) : null}
+      </View>
+
+      {game.players.length === 0 ? (
+        <Text style={styles.muted}>{translate(locale, 'blackjack.lobby.empty')}</Text>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.seatsRow}
+        >
+          {game.players.map((player) => (
+            <PlayerSeat
+              key={player.userId}
+              locale={locale}
+              player={player}
+              isCurrentUser={player.userId === currentUserId}
+              activeHandIndex={
+                game.currentTurnUserId === player.userId ? game.currentTurnHandIndex : null
+              }
+            />
+          ))}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+interface PlayerSeatProps {
+  readonly locale: Locale;
+  readonly player: PlayerState;
+  readonly isCurrentUser: boolean;
+  /** Index of the hand that is acting now, or `null` when it is not this player's turn. */
+  readonly activeHandIndex: number | null;
+}
+
+function PlayerSeat({ locale, player, isCurrentUser, activeHandIndex }: PlayerSeatProps) {
+  return (
+    <View style={styles.seat}>
+      <View style={styles.seatHead}>
+        <Text style={styles.seatName} numberOfLines={1}>
+          {player.name}
+        </Text>
+        {isCurrentUser ? <Badge label={translate(locale, 'room.member.you')} tone="gray" /> : null}
+      </View>
+
+      {player.hands.map((hand, handIndex) => (
+        <HandBlock
+          key={handKey(player.userId, hand)}
+          locale={locale}
+          hand={hand}
+          playerName={player.name}
+          handIndex={handIndex}
+          handCount={player.hands.length}
+          isActive={activeHandIndex === handIndex}
+        />
+      ))}
     </View>
   );
 }
@@ -684,7 +784,7 @@ interface HandBlockProps {
   readonly isActive: boolean;
 }
 
-/** One hand: total, cards, bet, status, outcome and score delta. */
+/** One hand: total, cards, bet and net, then the turn/outcome/status chips. */
 function HandBlock({ locale, hand, playerName, handIndex, handCount, isActive }: HandBlockProps) {
   const cardsLabel =
     handCount > 1
@@ -695,25 +795,8 @@ function HandBlock({ locale, hand, playerName, handIndex, handCount, isActive }:
       : translate(locale, 'blackjack.cards.player', { name: playerName });
 
   return (
-    <View style={[styles.handCard, isActive ? styles.handActive : null]}>
-      <View style={styles.handHeader}>
-        <Text style={styles.handTotal}>
-          {translate(locale, 'blackjack.total', { total: hand.total })}
-        </Text>
-        <View style={styles.badgeRow}>
-          {isActive ? <Badge label={translate(locale, 'blackjack.turn')} tone="blue" /> : null}
-          {hand.outcome !== null ? (
-            <Badge
-              label={translate(locale, OUTCOME_LABEL_KEYS[hand.outcome])}
-              tone={OUTCOME_TONES[hand.outcome]}
-            />
-          ) : null}
-          <Badge
-            label={translate(locale, PLAYER_STATUS_LABEL_KEYS[hand.status])}
-            tone={STATUS_TONES[hand.status]}
-          />
-        </View>
-      </View>
+    <View style={styles.hand}>
+      <Text style={styles.handTotal}>{hand.total}</Text>
 
       <CardRow
         cards={hand.cards}
@@ -723,88 +806,187 @@ function HandBlock({ locale, hand, playerName, handIndex, handCount, isActive }:
       />
 
       <View style={styles.handMeta}>
-        <Text style={styles.muted}>{translate(locale, 'blackjack.bet', { bet: hand.bet })}</Text>
-        <Text style={styles.muted}>
-          {translate(locale, 'blackjack.net', { net: formatSigned(hand.net) })}
+        <Text style={styles.handMetaText}>
+          {translate(locale, 'blackjack.bet', { bet: hand.bet })}
         </Text>
+        {hand.net !== 0 ? (
+          <Text style={styles.handMetaText}>
+            {translate(locale, 'blackjack.net', { net: formatSigned(hand.net) })}
+          </Text>
+        ) : null}
+      </View>
+
+      <View style={styles.handChips}>
+        {isActive ? <Badge label={translate(locale, 'blackjack.turn')} tone="blue" /> : null}
+        {hand.outcome !== null ? (
+          <Badge
+            label={translate(locale, OUTCOME_LABEL_KEYS[hand.outcome])}
+            tone={OUTCOME_TONES[hand.outcome]}
+          />
+        ) : null}
+        <Badge
+          label={translate(locale, PLAYER_STATUS_LABEL_KEYS[hand.status])}
+          tone={STATUS_TONES[hand.status]}
+        />
       </View>
     </View>
   );
 }
 
-interface ParticipantRowProps {
+interface MyHandPeekProps {
   readonly locale: Locale;
-  readonly member: RoomMember;
-  readonly game: GameView;
-  readonly dealerPlayerId: string | null;
-  readonly dealerScore: number;
-  readonly currentUserId: string;
-  readonly isOnline: boolean;
-  readonly presenceKnown: boolean;
-  readonly score: number;
-  readonly isFirst: boolean;
+  readonly player: PlayerState | null;
+  readonly activeHandIndex: number | null;
 }
 
-/** One live room member with presence, readiness, hands selection and score. */
-function ParticipantRow({
-  locale,
-  member,
-  game,
-  dealerPlayerId,
-  dealerScore,
-  currentUserId,
-  isOnline,
-  presenceKnown,
-  score,
-  isFirst,
-}: ParticipantRowProps) {
-  const isDealer = member.user.id === dealerPlayerId;
-  const isReady = game.readyUserIds.includes(member.user.id);
-  const selection =
-    game.handSelections.find((entry) => entry.userId === member.user.id)?.hands ?? 1;
-  const memberScore = isDealer ? dealerScore : score;
+/**
+ * Cards-only duplicate of the current player's hands above the action bar.
+ *
+ * It repeats what the seats already announce, so it is hidden from screen readers.
+ */
+function MyHandPeek({ locale, player, activeHandIndex }: MyHandPeekProps) {
+  if (player === null || player.hands.length === 0) {
+    return null;
+  }
 
   return (
-    <View style={[styles.participantRow, isFirst ? null : styles.rowDivider]}>
-      <View style={styles.participantMain}>
-        {presenceKnown ? (
-          <PresenceDot
-            online={isOnline}
-            label={translate(locale, isOnline ? 'room.members.online' : 'room.members.offline')}
-          />
-        ) : null}
-        <Text style={styles.participantName} numberOfLines={1}>
-          {member.user.name}
-        </Text>
-        {isDealer ? (
-          <Badge label={translate(locale, 'blackjack.ready.dealer')} tone="blue" />
-        ) : null}
-        {member.user.id === currentUserId ? (
-          <Badge label={translate(locale, 'room.member.you')} tone="gray" />
-        ) : null}
-        <Text style={styles.participantScore}>{formatSigned(memberScore)}</Text>
-      </View>
+    <View
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={styles.myHand}
+    >
+      {player.hands.map((hand, handIndex) => (
+        <CardRow
+          key={handKey(player.userId, hand)}
+          cards={hand.cards}
+          label={translate(locale, 'blackjack.cards.player', { name: player.name })}
+          hiddenLabel={translate(locale, 'blackjack.card.back')}
+          variant="peek"
+          highlighted={activeHandIndex === handIndex}
+        />
+      ))}
+    </View>
+  );
+}
 
-      <View style={styles.participantMeta}>
-        {isDealer ? (
-          <Text style={styles.muted}>—</Text>
-        ) : (
-          <>
-            <Badge
-              label={translate(
-                locale,
-                isReady ? 'blackjack.ready.badge.ready' : 'blackjack.ready.badge.notReady',
+interface ParticipantsPanelProps {
+  readonly locale: Locale;
+  readonly members: readonly RoomMember[];
+  readonly onlineUserIds: readonly string[];
+  readonly presenceKnown: boolean;
+  readonly dealerPlayer: GameView['dealerPlayer'];
+  readonly readyUserIds: readonly string[];
+  readonly handSelections: GameView['handSelections'];
+  readonly scoreByUser: ReadonlyMap<string, number>;
+  readonly currentUserId: string;
+}
+
+/** Room members with presence, dealer/you badges, score, readiness and hand selection. */
+function ParticipantsPanel({
+  locale,
+  members,
+  onlineUserIds,
+  presenceKnown,
+  dealerPlayer,
+  readyUserIds,
+  handSelections,
+  scoreByUser,
+  currentUserId,
+}: ParticipantsPanelProps) {
+  const online = new Set(onlineUserIds);
+  const ready = new Set(readyUserIds);
+
+  return (
+    <View style={styles.participants}>
+      <Text style={styles.eyebrow}>{translate(locale, 'room.membersTitle')}</Text>
+
+      {members.map((member, index) => {
+        const isDealer = member.user.id === dealerPlayer?.userId;
+        const isCurrent = member.user.id === currentUserId;
+        const isOnline = online.has(member.user.id);
+        const isReady = ready.has(member.user.id);
+        const selection =
+          handSelections.find((entry) => entry.userId === member.user.id)?.hands ?? 1;
+        const score = isDealer
+          ? (dealerPlayer?.score ?? 0)
+          : (scoreByUser.get(member.user.id) ?? 0);
+
+        return (
+          <View
+            key={member.user.id}
+            style={[styles.participantRow, index > 0 ? styles.participantDivider : null]}
+          >
+            <View style={styles.participantMain}>
+              {presenceKnown ? (
+                <PresenceDot
+                  online={isOnline}
+                  label={translate(
+                    locale,
+                    isOnline ? 'room.members.online' : 'room.members.offline',
+                  )}
+                />
+              ) : null}
+              <Text style={styles.participantName} numberOfLines={1}>
+                {member.user.name}
+              </Text>
+              {isDealer ? (
+                <Badge label={translate(locale, 'blackjack.ready.dealer')} tone="blue" />
+              ) : null}
+              {isCurrent ? (
+                <Badge label={translate(locale, 'room.member.you')} tone="gray" />
+              ) : null}
+              <Text
+                style={[
+                  styles.participantScore,
+                  score > 0
+                    ? styles.participantScorePositive
+                    : score < 0
+                      ? styles.participantScoreNegative
+                      : null,
+                ]}
+              >
+                {formatSigned(score)}
+              </Text>
+            </View>
+
+            <View style={styles.participantMeta}>
+              {isDealer ? (
+                <Text style={styles.participantReadyText}>—</Text>
+              ) : (
+                <>
+                  <Badge
+                    label={translate(
+                      locale,
+                      isReady ? 'blackjack.ready.badge.ready' : 'blackjack.ready.badge.notReady',
+                    )}
+                    tone={isReady ? 'green' : 'gray'}
+                  />
+                  <Text style={styles.participantReadyText}>
+                    {selection === 0
+                      ? translate(locale, 'blackjack.hands.skip')
+                      : translate(locale, 'blackjack.hands.count', { hands: selection })}
+                  </Text>
+                </>
               )}
-              tone={isReady ? 'green' : 'gray'}
-            />
-            <Text style={styles.muted}>
-              {selection === 0
-                ? translate(locale, 'blackjack.hands.skip')
-                : translate(locale, 'blackjack.hands.count', { hands: selection })}
-            </Text>
-          </>
-        )}
-      </View>
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+interface NoticeProps {
+  readonly text: string;
+  readonly tone: 'gold' | 'blue';
+}
+
+/** Spectator / sitting-out note at the bottom of the felt. */
+function Notice({ text, tone }: NoticeProps) {
+  return (
+    <View style={[styles.notice, tone === 'gold' ? styles.noticeGold : styles.noticeBlue]}>
+      <Text style={styles.noticeText}>{text}</Text>
     </View>
   );
 }
@@ -812,11 +994,11 @@ function ParticipantRow({
 type BadgeTone = 'gray' | 'blue' | 'green' | 'red' | 'yellow';
 
 const BADGE_COLORS: Record<BadgeTone, { readonly background: string; readonly text: string }> = {
-  gray: { background: '#ececf1', text: '#444' },
-  blue: { background: '#e0ecff', text: '#1d4ed8' },
-  green: { background: '#dcfce7', text: '#15803d' },
-  red: { background: '#fdecea', text: '#b3261e' },
-  yellow: { background: '#fef3c7', text: '#92400e' },
+  gray: { background: 'rgba(233, 247, 239, 0.18)', text: '#e9f7ef' },
+  blue: { background: 'rgba(77, 171, 247, 0.22)', text: '#d0ebff' },
+  green: { background: 'rgba(81, 207, 102, 0.22)', text: '#b2f2bb' },
+  red: { background: 'rgba(255, 107, 107, 0.22)', text: '#ffc9c9' },
+  yellow: { background: 'rgba(252, 196, 25, 0.22)', text: '#ffe8a3' },
 };
 
 interface BadgeProps {
@@ -835,20 +1017,71 @@ function Badge({ label, tone }: BadgeProps) {
   );
 }
 
+type ActionTone = 'blue' | 'gray' | 'green' | 'yellow' | 'grape';
+
+interface ActionToneStyle {
+  readonly border: string;
+  readonly background: string;
+  readonly text: string;
+  readonly solid: string;
+  readonly solidText: string;
+}
+
+const ACTION_TONES: Record<ActionTone, ActionToneStyle> = {
+  blue: {
+    border: '#4dabf7',
+    background: 'rgba(77, 171, 247, 0.16)',
+    text: '#d0ebff',
+    solid: '#1971c2',
+    solidText: '#ffffff',
+  },
+  gray: {
+    border: 'rgba(233, 247, 239, 0.3)',
+    background: 'rgba(255, 255, 255, 0.08)',
+    text: '#e9f7ef',
+    solid: '#495057',
+    solidText: '#ffffff',
+  },
+  green: {
+    border: '#51cf66',
+    background: 'rgba(81, 207, 102, 0.16)',
+    text: '#b2f2bb',
+    solid: '#2f9e44',
+    solidText: '#ffffff',
+  },
+  yellow: {
+    border: '#fcc419',
+    background: 'rgba(252, 196, 25, 0.16)',
+    text: '#ffe8a3',
+    solid: '#e67700',
+    solidText: '#ffffff',
+  },
+  grape: {
+    border: '#da77f2',
+    background: 'rgba(218, 119, 242, 0.16)',
+    text: '#f3d9fb',
+    solid: '#9c36b5',
+    solidText: '#ffffff',
+  },
+};
+
 interface ActionButtonProps {
   readonly label: string;
   readonly onPress: () => void;
   readonly disabled?: boolean;
-  readonly variant?: 'primary' | 'secondary';
+  readonly tone?: ActionTone;
+  /** Filled buttons are used for the primary action (start round / mark ready). */
+  readonly filled?: boolean;
 }
 
 function ActionButton({
   label,
   onPress,
   disabled = false,
-  variant = 'secondary',
+  tone = 'blue',
+  filled = false,
 }: ActionButtonProps) {
-  const isPrimary = variant === 'primary';
+  const palette = ACTION_TONES[tone];
   return (
     <Pressable
       accessibilityRole="button"
@@ -857,16 +1090,31 @@ function ActionButton({
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        isPrimary ? styles.buttonPrimary : styles.buttonSecondary,
+        {
+          borderColor: palette.border,
+          backgroundColor: filled ? palette.solid : palette.background,
+        },
         disabled ? styles.buttonDisabled : null,
         pressed && !disabled ? styles.buttonPressed : null,
       ]}
     >
-      <Text style={[styles.buttonLabel, isPrimary ? styles.buttonLabelPrimary : null]}>
+      <Text style={[styles.buttonLabel, { color: filled ? palette.solidText : palette.text }]}>
         {label}
       </Text>
     </Pressable>
   );
+}
+
+/**
+ * Stable hand key: the first card identifies a hand across updates, so a hit does not remount
+ * the cards while a new split hand gets its own key. Duplicate first cards cannot occur because
+ * every card of the single deck is unique.
+ */
+function handKey(playerId: string, hand: HandState): string {
+  const firstCard = hand.cards[0];
+  return firstCard === undefined
+    ? `${playerId}-hand-${hand.total}`
+    : `${playerId}-${firstCard.suit}-${firstCard.rank}`;
 }
 
 /** Non-dealer room members who are connected and therefore count towards the hand limit. */
@@ -890,13 +1138,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 48,
     paddingBottom: 32,
-    backgroundColor: '#fff',
+    backgroundColor: '#ffffff',
   },
-  header: {
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
-    marginBottom: 8,
+    marginBottom: 12,
   },
   backPressed: {
     opacity: 0.6,
@@ -909,30 +1157,14 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 24,
     fontWeight: '700',
-    color: '#111',
-  },
-  statusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginBottom: 16,
-  },
-  connectionDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  statusText: {
-    fontSize: 13,
-    color: '#555',
+    color: '#111111',
   },
   errorCard: {
     borderWidth: 1,
     borderColor: '#e3b4b4',
-    borderRadius: 10,
+    borderRadius: 12,
     padding: 12,
-    marginBottom: 16,
+    marginBottom: 12,
     backgroundColor: '#fdecea',
     gap: 8,
   },
@@ -949,158 +1181,444 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#b3261e',
   },
-  loadingCard: {
+  felt: {
+    overflow: 'hidden',
+    padding: 16,
+    borderWidth: 8,
+    borderColor: TABLE_COLORS.wood,
+    borderRadius: 26,
+    backgroundColor: TABLE_COLORS.felt,
+    shadowColor: '#000000',
+    shadowOpacity: 0.28,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 14 },
+    elevation: 10,
+  },
+  feltRail: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    bottom: 8,
+    left: 8,
     borderWidth: 1,
-    borderColor: '#e0e0e5',
-    borderRadius: 12,
-    padding: 24,
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#fafafa',
+    borderStyle: 'dashed',
+    borderColor: TABLE_COLORS.goldSoft,
+    borderRadius: 16,
   },
-  section: {
-    marginBottom: 24,
+  feltGlow: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    left: 0,
+    height: 120,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
   },
-  sectionHeader: {
+  feltHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginBottom: 6,
+  },
+  dealerInfo: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 160,
+    gap: 6,
+  },
+  eyebrowRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginBottom: 10,
+    flexWrap: 'wrap',
+    gap: 8,
   },
-  sectionTitle: {
-    fontSize: 18,
+  eyebrow: {
+    color: 'rgba(244, 224, 168, 0.72)',
+    fontSize: 11,
     fontWeight: '700',
-    color: '#111',
-    marginBottom: 10,
+    letterSpacing: 1.6,
+    textTransform: 'uppercase',
   },
-  sectionMeta: {
-    flexShrink: 1,
-    textAlign: 'right',
+  dealerTotal: {
+    color: TABLE_COLORS.feltMuted,
     fontSize: 12,
-    color: '#666',
-    marginBottom: 10,
   },
   muted: {
     fontSize: 13,
     lineHeight: 19,
-    color: '#666',
-  },
-  inlineError: {
-    marginTop: 6,
-    fontSize: 13,
-    lineHeight: 19,
-    color: '#b3261e',
-  },
-  dealerLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 8,
+    color: TABLE_COLORS.feltMuted,
   },
   dealerName: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#111',
+    color: TABLE_COLORS.feltInk,
   },
-  label: {
-    marginTop: 12,
-    marginBottom: 6,
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#333',
+  bankRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  bankText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  bankPositive: {
+    color: TABLE_COLORS.positive,
+  },
+  bankNegative: {
+    color: TABLE_COLORS.negative,
+  },
+  bankNeutral: {
+    color: 'rgba(233, 247, 239, 0.8)',
+  },
+  inlineError: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#ffa8a8',
   },
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 6,
   },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minHeight: 40,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 20,
+    minHeight: 34,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
     borderWidth: 1,
-    borderColor: '#d0d0d7',
-    backgroundColor: '#fafafa',
+    borderColor: 'rgba(244, 224, 168, 0.28)',
+    borderRadius: 17,
+    backgroundColor: 'rgba(2, 26, 16, 0.35)',
   },
   chipSelected: {
-    borderColor: '#2563eb',
-    backgroundColor: '#eef4ff',
+    borderColor: TABLE_COLORS.gold,
+    backgroundColor: 'rgba(244, 224, 168, 0.18)',
+  },
+  chipMissing: {
+    borderStyle: 'dashed',
+    opacity: 0.6,
   },
   chipPressed: {
     opacity: 0.7,
   },
   chipDisabled: {
-    opacity: 0.5,
+    opacity: 0.45,
   },
   chipLabel: {
     flexShrink: 1,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
-    color: '#444',
+    color: TABLE_COLORS.feltInk,
   },
   chipLabelSelected: {
-    color: '#1d4ed8',
+    color: TABLE_COLORS.gold,
   },
-  playerCard: {
-    borderWidth: 1,
-    borderColor: '#e0e0e5',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 10,
-    backgroundColor: '#fafafa',
-    gap: 8,
+  statusBlock: {
+    marginLeft: 'auto',
+    alignItems: 'flex-end',
+    gap: 2,
   },
-  playerHeader: {
+  statusLine: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 8,
-  },
-  playerName: {
-    flexShrink: 1,
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#111',
-  },
-  handCard: {
-    borderWidth: 1,
-    borderColor: '#e0e0e5',
-    borderRadius: 10,
-    padding: 10,
-    backgroundColor: '#fff',
     gap: 6,
   },
-  handActive: {
-    borderColor: '#2563eb',
-    backgroundColor: '#f7faff',
+  connectionDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
-  handHeader: {
+  statusText: {
+    fontSize: 12,
+    color: TABLE_COLORS.feltMuted,
+  },
+  statusSep: {
+    fontSize: 12,
+    color: 'rgba(233, 247, 239, 0.45)',
+  },
+  dealerCards: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 84,
+    marginTop: 2,
+    marginBottom: 10,
+  },
+  divider: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 16,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: TABLE_COLORS.line,
+  },
+  dividerMark: {
+    color: 'rgba(244, 224, 168, 0.5)',
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 3,
+  },
+  playersSection: {
+    marginBottom: 8,
+  },
+  sectionHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  seatsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+    gap: 8,
+    minWidth: '100%',
+    paddingVertical: 4,
+  },
+  seat: {
+    width: 150,
+    alignItems: 'center',
+    gap: 8,
+  },
+  seatHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  seatName: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: TABLE_COLORS.feltInk,
+  },
+  hand: {
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    gap: 4,
+  },
+  handTotal: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: TABLE_COLORS.feltInk,
+  },
+  handMeta: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  handMetaText: {
+    fontSize: 10,
+    color: TABLE_COLORS.feltMuted,
+  },
+  handChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  myHand: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 12,
+    marginTop: 10,
+    marginBottom: 2,
+  },
+  actionBar: {
+    marginTop: 10,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: TABLE_COLORS.panelBorder,
+    borderRadius: 14,
+    backgroundColor: TABLE_COLORS.panel,
+    gap: 8,
+  },
+  actionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  actionTitle: {
+    color: 'rgba(244, 224, 168, 0.62)',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.6,
+    textTransform: 'uppercase',
+  },
+  actionButtons: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginVertical: 2,
+  },
+  actionHint: {
+    width: '100%',
+    fontSize: 12,
+    lineHeight: 18,
+    color: TABLE_COLORS.feltMuted,
+    textAlign: 'center',
+  },
+  readyControls: {
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(244, 224, 168, 0.14)',
+  },
+  readyLabel: {
+    fontSize: 11,
+    color: TABLE_COLORS.feltMuted,
+  },
+  handsChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  handsChip: {
+    minWidth: 34,
+    minHeight: 34,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(244, 224, 168, 0.28)',
+    borderRadius: 17,
+    backgroundColor: 'rgba(2, 26, 16, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  handsChipSelected: {
+    borderColor: TABLE_COLORS.gold,
+    backgroundColor: 'rgba(244, 224, 168, 0.18)',
+  },
+  handsChipPressed: {
+    opacity: 0.7,
+  },
+  handsChipLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: TABLE_COLORS.feltInk,
+  },
+  handsChipLabelSelected: {
+    color: TABLE_COLORS.gold,
+  },
+  notice: {
+    marginTop: 8,
+    padding: 10,
+    borderWidth: 1,
+    borderRadius: 10,
+  },
+  noticeGold: {
+    borderColor: 'rgba(244, 224, 168, 0.4)',
+    backgroundColor: 'rgba(244, 224, 168, 0.1)',
+  },
+  noticeBlue: {
+    borderColor: 'rgba(77, 171, 247, 0.4)',
+    backgroundColor: 'rgba(77, 171, 247, 0.12)',
+  },
+  noticeText: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: TABLE_COLORS.feltInk,
+  },
+  loadingCard: {
+    minHeight: 160,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 40,
+  },
+  participants: {
+    marginTop: 16,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(244, 224, 168, 0.2)',
+    borderRadius: 18,
+    backgroundColor: TABLE_COLORS.felt,
+    gap: 6,
+    shadowColor: '#000000',
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 4,
+  },
+  participantRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     flexWrap: 'wrap',
     gap: 8,
+    paddingVertical: 8,
   },
-  handTotal: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#111',
+  participantDivider: {
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(244, 224, 168, 0.14)',
   },
-  badgeRow: {
+  participantMain: {
+    flex: 1,
     flexDirection: 'row',
+    alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
   },
-  handMeta: {
+  participantName: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: TABLE_COLORS.feltInk,
+  },
+  participantScore: {
+    marginLeft: 'auto',
+    fontSize: 13,
+    fontWeight: '700',
+    color: TABLE_COLORS.feltMuted,
+  },
+  participantScorePositive: {
+    color: TABLE_COLORS.positive,
+  },
+  participantScoreNegative: {
+    color: TABLE_COLORS.negative,
+  },
+  participantMeta: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
+    alignItems: 'center',
+    gap: 8,
+  },
+  participantReadyText: {
+    fontSize: 12,
+    color: TABLE_COLORS.feltMuted,
+  },
+  rulesCard: {
+    marginTop: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#e0e0e5',
+    borderRadius: 12,
+    backgroundColor: '#fafafa',
+    gap: 6,
+  },
+  rulesText: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#555555',
   },
   badge: {
     maxWidth: 180,
@@ -1112,124 +1630,24 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
-  actionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 8,
-  },
   button: {
+    minWidth: 84,
     minHeight: 44,
-    minWidth: 92,
     paddingVertical: 10,
     paddingHorizontal: 14,
+    borderWidth: 1,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-  },
-  buttonPrimary: {
-    borderColor: '#2563eb',
-    backgroundColor: '#2563eb',
-  },
-  buttonSecondary: {
-    borderColor: '#d0d0d7',
-    backgroundColor: '#fff',
   },
   buttonDisabled: {
-    opacity: 0.5,
+    opacity: 0.45,
   },
   buttonPressed: {
     opacity: 0.75,
   },
   buttonLabel: {
     fontSize: 14,
-    fontWeight: '600',
-    color: '#2563eb',
-  },
-  buttonLabelPrimary: {
-    color: '#fff',
-  },
-  hint: {
-    marginTop: 8,
-    fontSize: 13,
-    lineHeight: 19,
-    color: '#555',
-  },
-  notice: {
-    marginTop: 10,
-    fontSize: 13,
-    lineHeight: 19,
-    color: '#1d4ed8',
-  },
-  card: {
-    borderWidth: 1,
-    borderColor: '#e0e0e5',
-    borderRadius: 12,
-    backgroundColor: '#fafafa',
-  },
-  participantRow: {
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    gap: 6,
-  },
-  participantMain: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  participantName: {
-    flexShrink: 1,
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#111',
-  },
-  participantScore: {
-    marginLeft: 'auto',
-    fontSize: 14,
     fontWeight: '700',
-    color: '#111',
-  },
-  participantMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  scoreRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-  },
-  rowDivider: {
-    borderTopWidth: 1,
-    borderTopColor: '#e0e0e5',
-  },
-  scoreName: {
-    flexShrink: 1,
-    fontSize: 14,
-    color: '#111',
-  },
-  scoreValue: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#111',
-  },
-  rulesCard: {
-    borderWidth: 1,
-    borderColor: '#e0e0e5',
-    borderRadius: 12,
-    padding: 12,
-    gap: 6,
-    backgroundColor: '#fafafa',
-  },
-  rulesText: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: '#555',
   },
 });

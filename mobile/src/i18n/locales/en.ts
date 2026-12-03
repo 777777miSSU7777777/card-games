@@ -142,8 +142,6 @@ export const en: Record<MessageKey, string> = {
   'blackjack.action.dealerHit': 'Draw',
   'blackjack.action.dealerStand': 'Stand',
   'blackjack.error.dismiss': 'Dismiss message',
-  'blackjack.scoreboard.title': 'Scoreboard',
-  'blackjack.scoreboard.empty': 'No rounds have been played yet.',
 
   'error.network': 'No connection to the server. Check your internet and try again.',
   'error.invalidRecoveryCode': 'That code did not work. Check it and try again.',

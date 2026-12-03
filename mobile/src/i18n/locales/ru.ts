@@ -140,8 +140,6 @@ export const ru = {
   'blackjack.action.dealerHit': 'Добрать',
   'blackjack.action.dealerStand': 'Хватит',
   'blackjack.error.dismiss': 'Скрыть сообщение',
-  'blackjack.scoreboard.title': 'Счёт игроков',
-  'blackjack.scoreboard.empty': 'Пока нет сыгранных раундов.',
 
   'error.network': 'Нет связи с сервером. Проверьте интернет и попробуйте снова.',
   'error.invalidRecoveryCode': 'Неверный код. Проверьте его и попробуйте снова.',
