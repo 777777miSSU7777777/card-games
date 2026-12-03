@@ -16,9 +16,11 @@ import {
   handTotal,
   isBlackjack,
   isSoft17,
+  maxHandsForPlayerCount,
   type RandomInt,
   type RoundPlayerInput,
   shuffleDeck,
+  tableHandCount,
   toView,
 } from './blackjack.engine.js';
 import {
@@ -29,6 +31,7 @@ import {
   type DealerPlayer,
   type ErrorCode,
   type GameState,
+  type HandState,
   MAX_ROUND_PLAYERS,
   type PlayerState,
   RANKS,
@@ -57,16 +60,10 @@ function card(rank: Rank, suit: Suit = 'spades'): Card {
   return { rank, suit };
 }
 
-function makePlayer(
-  userId: string,
-  cards: readonly Card[],
-  overrides: Partial<PlayerState> = {},
-): PlayerState {
+function makeHand(cards: readonly Card[], overrides: Partial<HandState> = {}): HandState {
   const total = handTotal(cards);
   const status = total > 21 ? 'bust' : isBlackjack(cards) ? 'blackjack' : 'playing';
   return {
-    userId,
-    name: userId,
     cards: [...cards],
     total,
     bet: BET,
@@ -77,11 +74,23 @@ function makePlayer(
   };
 }
 
+function makePlayer(
+  userId: string,
+  cards: readonly Card[],
+  overrides: Partial<HandState> = {},
+): PlayerState {
+  return { userId, name: userId, hands: [makeHand(cards, overrides)] };
+}
+function makeMultiPlayer(userId: string, hands: readonly HandState[]): PlayerState {
+  return { userId, name: userId, hands };
+}
+
 function makeDealer(cards: readonly Card[]): GameState['dealer'] {
   return { cards: [...cards], total: handTotal(cards) };
 }
 
 function makeState(overrides: Partial<GameState> = {}): GameState {
+  const currentTurnUserId = overrides.currentTurnUserId ?? null;
   return {
     roomId: ROOM_ID,
     round: 1,
@@ -91,7 +100,8 @@ function makeState(overrides: Partial<GameState> = {}): GameState {
     dealerPlayer: null,
     dealerScores: [],
     dealer: { cards: [], total: 0 },
-    currentTurnUserId: null,
+    currentTurnUserId,
+    currentTurnHandIndex: currentTurnUserId === null ? null : 0,
     scoreboard: [],
     readyUserIds: [],
     rules: BLACKJACK_RULES,
@@ -99,10 +109,18 @@ function makeState(overrides: Partial<GameState> = {}): GameState {
   };
 }
 
-function playerById(state: GameState, userId: string): PlayerState {
+function playerById(state: GameState, userId: string): HandState {
   const player = state.players.find((candidate) => candidate.userId === userId);
   assert.ok(player, `missing player ${userId}`);
-  return player;
+  const hand = player.hands[0];
+  assert.ok(hand, `missing first hand of ${userId}`);
+  return hand;
+}
+
+function handsOf(state: GameState, userId: string): readonly HandState[] {
+  const player = state.players.find((candidate) => candidate.userId === userId);
+  assert.ok(player, `missing player ${userId}`);
+  return player.hands;
 }
 
 function expectEngineError(code: ErrorCode, action: () => unknown): void {
@@ -194,7 +212,9 @@ test('shuffleDeck is deterministic for a seed and does not mutate its input', ()
 
 test('dealRound deals two cards to every player and two to the dealer', () => {
   const state = dealRound(PLAYERS, seededRandomInt(7), dealContext());
-  const firstPlaying = state.players.find((player) => player.status === 'playing');
+  const firstPlaying = state.players.find((player) =>
+    player.hands.some((hand) => hand.status === 'playing'),
+  );
 
   assert.equal(state.roomId, ROOM_ID);
   assert.equal(state.round, 1);
@@ -206,11 +226,14 @@ test('dealRound deals two cards to every player and two to the dealer', () => {
   );
   assert.equal(state.players.length, 3);
   for (const player of state.players) {
-    assert.equal(player.cards.length, 2);
-    assert.equal(player.total, handTotal(player.cards));
-    assert.equal(player.bet, BET);
-    assert.equal(player.outcome, null);
-    assert.equal(player.net, 0);
+    assert.equal(player.hands.length, 1);
+    const hand = player.hands[0];
+    assert.ok(hand);
+    assert.equal(hand.cards.length, 2);
+    assert.equal(hand.total, handTotal(hand.cards));
+    assert.equal(hand.bet, BET);
+    assert.equal(hand.outcome, null);
+    assert.equal(hand.net, 0);
   }
   assert.equal(state.dealer.cards.length, 2);
   assert.equal(state.dealer.total, handTotal(state.dealer.cards));
@@ -218,10 +241,12 @@ test('dealRound deals two cards to every player and two to the dealer', () => {
   if (state.currentTurnUserId !== null) {
     assert.equal(state.phase, 'player_turns');
     assert.equal(state.deck.length, 52 - 3 * 2 - 2);
+    assert.equal(state.currentTurnHandIndex, 0);
   } else {
     // Every player had a natural blackjack, so the dealer already played and settled.
     assert.equal(state.phase, 'settled');
     assert.equal(state.currentTurnUserId, null);
+    assert.equal(state.currentTurnHandIndex, null);
   }
 });
 
@@ -248,23 +273,24 @@ test('dealRound rejects an empty player list', () => {
   );
 });
 
-test('dealRound accepts 12 players with a reserve and rejects 13 with a table-full error', () => {
-  const players12 = Array.from({ length: MAX_ROUND_PLAYERS }, (_, index) => ({
+test('dealRound accepts six players with a reserve and rejects seven with a table-full error', () => {
+  const players6 = Array.from({ length: MAX_ROUND_PLAYERS }, (_, index) => ({
     userId: `user-${index}`,
     name: `Player ${index}`,
   }));
-  const state = dealRound(players12, seededRandomInt(7), dealContext());
+  const state = dealRound(players6, seededRandomInt(7), dealContext());
   assert.equal(state.players.length, MAX_ROUND_PLAYERS);
+  assert.equal(MAX_ROUND_PLAYERS, 6);
   assert.equal(state.dealer.cards.length, 2);
   assert.equal(state.deck.length, 52 - MAX_ROUND_PLAYERS * 2 - 2);
   assert.ok(state.deck.length >= 26);
 
-  const players13 = Array.from({ length: MAX_ROUND_PLAYERS + 1 }, (_, index) => ({
+  const players7 = Array.from({ length: MAX_ROUND_PLAYERS + 1 }, (_, index) => ({
     userId: `user-${index}`,
     name: `Player ${index}`,
   }));
   expectEngineError('ERR_BLACKJACK_TABLE_FULL', () =>
-    dealRound(players13, seededRandomInt(7), dealContext()),
+    dealRound(players7, seededRandomInt(7), dealContext()),
   );
 });
 
@@ -294,7 +320,7 @@ test('dealRound rejects a list that consists only of the selected dealer', () =>
   );
 });
 
-test('a 12-player round can complete when every player stands', () => {
+test('a six-player round can complete when every player stands', () => {
   const players = Array.from({ length: MAX_ROUND_PLAYERS }, (_, index) => ({
     userId: `stander-${index}`,
     name: `Stander ${index}`,
@@ -653,7 +679,9 @@ test('finishRound draws the dealer to 17 and stands on 17', () => {
   );
   assert.equal(result.state.dealer.total, 17);
   assert.equal(result.state.deck.length, 1);
-  assert.deepEqual(result.results, [{ userId: 'user-1', outcome: 'win', net: 10 }]);
+  assert.deepEqual(result.results, [
+    { userId: 'user-1', net: 10, hands: [{ outcome: 'win', net: 10 }] },
+  ]);
 });
 
 test('finishRound stands on soft 17 and does not draw', () => {
@@ -668,7 +696,9 @@ test('finishRound stands on soft 17 and does not draw', () => {
   assert.equal(result.state.dealer.total, 17);
   assert.equal(result.state.dealer.cards.length, 2);
   assert.equal(result.state.deck.length, 1);
-  assert.deepEqual(result.results, [{ userId: 'user-1', outcome: 'win', net: 10 }]);
+  assert.deepEqual(result.results, [
+    { userId: 'user-1', net: 10, hands: [{ outcome: 'win', net: 10 }] },
+  ]);
 });
 
 test('finishRound handles dealer bust and pays non-bust players', () => {
@@ -685,8 +715,8 @@ test('finishRound handles dealer bust and pays non-bust players', () => {
   const result = finishRound(state);
   assert.equal(result.state.dealer.total, 26);
   assert.deepEqual(result.results, [
-    { userId: 'user-1', outcome: 'win', net: 10 },
-    { userId: 'user-2', outcome: 'lose', net: -10 },
+    { userId: 'user-1', net: 10, hands: [{ outcome: 'win', net: 10 }] },
+    { userId: 'user-2', net: -10, hands: [{ outcome: 'lose', net: -10 }] },
   ]);
 });
 
@@ -704,10 +734,10 @@ test('finishRound settles win, lose, push, natural blackjack, and dealer blackja
 
   const result = finishRound(state);
   assert.deepEqual(result.results, [
-    { userId: 'user-1', outcome: 'blackjack', net: 15 },
-    { userId: 'user-2', outcome: 'win', net: 10 },
-    { userId: 'user-3', outcome: 'lose', net: -10 },
-    { userId: 'user-4', outcome: 'lose', net: -10 },
+    { userId: 'user-1', net: 15, hands: [{ outcome: 'blackjack', net: 15 }] },
+    { userId: 'user-2', net: 10, hands: [{ outcome: 'win', net: 10 }] },
+    { userId: 'user-3', net: -10, hands: [{ outcome: 'lose', net: -10 }] },
+    { userId: 'user-4', net: -10, hands: [{ outcome: 'lose', net: -10 }] },
   ]);
 
   const dealerBlackjack = makeState({
@@ -720,9 +750,9 @@ test('finishRound settles win, lose, push, natural blackjack, and dealer blackja
     currentTurnUserId: null,
   });
   assert.deepEqual(finishRound(dealerBlackjack).results, [
-    { userId: 'user-1', outcome: 'push', net: 0 },
-    { userId: 'user-2', outcome: 'lose', net: -10 },
-    { userId: 'user-3', outcome: 'lose', net: -10 },
+    { userId: 'user-1', net: 0, hands: [{ outcome: 'push', net: 0 }] },
+    { userId: 'user-2', net: -10, hands: [{ outcome: 'lose', net: -10 }] },
+    { userId: 'user-3', net: -10, hands: [{ outcome: 'lose', net: -10 }] },
   ]);
 });
 
@@ -928,4 +958,249 @@ test('toView reports dealerCanDraw only in dealer_turn', () => {
     currentTurnUserId: null,
   });
   assert.equal(toView(dealerTurn).dealerCanDraw, true);
+});
+
+test('maxHandsForPlayerCount shares the table ceiling between players', () => {
+  assert.equal(maxHandsForPlayerCount(0), 0);
+  assert.equal(maxHandsForPlayerCount(1), 6);
+  assert.equal(maxHandsForPlayerCount(2), 6);
+  assert.equal(maxHandsForPlayerCount(3), 4);
+  assert.equal(maxHandsForPlayerCount(4), 3);
+  assert.equal(maxHandsForPlayerCount(5), 2);
+  assert.equal(maxHandsForPlayerCount(6), 2);
+});
+
+test('split turns one pair into two hands, draws one card each, and keeps the first hand current', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('5', 'clubs'), card('5', 'diamonds')]),
+      makePlayer('user-2', [card('10', 'clubs'), card('8', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('4', 'hearts'), card('9', 'spades')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const next = applyAction(state, 'user-1', 'split');
+  const hands = handsOf(next, 'user-1');
+
+  assert.equal(hands.length, 2);
+  assert.deepEqual(hands[0]?.cards, [card('5', 'clubs'), card('4', 'hearts')]);
+  assert.equal(hands[0]?.total, 9);
+  assert.equal(hands[0]?.status, 'playing');
+  assert.equal(hands[0]?.bet, BET);
+  assert.deepEqual(hands[1]?.cards, [card('5', 'diamonds'), card('9', 'spades')]);
+  assert.equal(hands[1]?.total, 14);
+  assert.equal(hands[1]?.status, 'playing');
+  assert.equal(hands[1]?.bet, BET);
+  assert.equal(next.currentTurnUserId, 'user-1');
+  assert.equal(next.currentTurnHandIndex, 0);
+  assert.equal(next.deck.length, 0);
+  assert.equal(tableHandCount(next.players), 3);
+  // The source state is not mutated.
+  assert.equal(handsOf(state, 'user-1').length, 1);
+  assert.equal(state.deck.length, 2);
+});
+
+test('split moves to the second hand when the first split hand stands on 21', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10', 'clubs'), card('10', 'diamonds')])],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('A', 'hearts'), card('2', 'spades')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const next = applyAction(state, 'user-1', 'split');
+  const hands = handsOf(next, 'user-1');
+
+  assert.equal(hands[0]?.total, 21);
+  assert.equal(hands[0]?.status, 'stood');
+  assert.equal(hands[1]?.total, 12);
+  assert.equal(hands[1]?.status, 'playing');
+  assert.equal(next.currentTurnUserId, 'user-1');
+  assert.equal(next.currentTurnHandIndex, 1);
+});
+
+test('split aces receive exactly one card each and both stand automatically', () => {
+  const state = makeState({
+    players: [
+      makePlayer('user-1', [card('A', 'clubs'), card('A', 'diamonds')]),
+      makePlayer('user-2', [card('10', 'clubs'), card('8', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('K', 'hearts'), card('5', 'spades')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const next = applyAction(state, 'user-1', 'split');
+  const hands = handsOf(next, 'user-1');
+
+  assert.equal(hands.length, 2);
+  assert.deepEqual(hands[0]?.cards, [card('A', 'clubs'), card('K', 'hearts')]);
+  assert.equal(hands[0]?.status, 'stood');
+  assert.deepEqual(hands[1]?.cards, [card('A', 'diamonds'), card('5', 'spades')]);
+  assert.equal(hands[1]?.status, 'stood');
+  assert.equal(next.currentTurnUserId, 'user-2');
+  assert.equal(next.currentTurnHandIndex, 0);
+});
+
+test('split is rejected for unequal card values and for hands with more than two cards', () => {
+  const unequal = makeState({
+    players: [makePlayer('user-1', [card('K', 'clubs'), card('9', 'diamonds')])],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('4'), card('5')],
+    currentTurnUserId: 'user-1',
+  });
+  expectEngineError('ERR_BLACKJACK_SPLIT_NOT_ALLOWED', () =>
+    applyAction(unequal, 'user-1', 'split'),
+  );
+
+  const threeCards = makeState({
+    players: [makePlayer('user-1', [card('5'), card('5'), card('2')])],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('4'), card('5')],
+    currentTurnUserId: 'user-1',
+  });
+  expectEngineError('ERR_BLACKJACK_SPLIT_NOT_ALLOWED', () =>
+    applyAction(threeCards, 'user-1', 'split'),
+  );
+});
+
+test('split respects the two-hand cap of a six-player table', () => {
+  const state = makeState({
+    players: [
+      makeMultiPlayer('user-1', [
+        makeHand([card('5'), card('5')]),
+        makeHand([card('10'), card('8')], { status: 'stood' }),
+      ]),
+      makePlayer('user-2', [card('10'), card('8')]),
+      makePlayer('user-3', [card('10'), card('8')]),
+      makePlayer('user-4', [card('10'), card('8')]),
+      makePlayer('user-5', [card('10'), card('8')]),
+      makePlayer('user-6', [card('10'), card('8')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('4'), card('5')],
+    currentTurnUserId: 'user-1',
+  });
+
+  expectEngineError('ERR_BLACKJACK_HAND_LIMIT_REACHED', () =>
+    applyAction(state, 'user-1', 'split'),
+  );
+});
+
+test('split respects the 12-hand table cap', () => {
+  const playerOneHands = Array.from({ length: 6 }, (_, index) =>
+    makeHand(
+      index === 0 ? [card('5'), card('5')] : [card('10'), card('8')],
+      index === 0 ? {} : { status: 'stood' },
+    ),
+  );
+  const playerTwoHands = Array.from({ length: 6 }, () =>
+    makeHand([card('10'), card('8')], { status: 'stood' }),
+  );
+  const state = makeState({
+    players: [makeMultiPlayer('user-1', playerOneHands), makeMultiPlayer('user-2', playerTwoHands)],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('4'), card('5')],
+    currentTurnUserId: 'user-1',
+  });
+
+  assert.equal(tableHandCount(state.players), 12);
+  expectEngineError('ERR_BLACKJACK_HAND_LIMIT_REACHED', () =>
+    applyAction(state, 'user-1', 'split'),
+  );
+});
+
+test('the turn walks all hands of a player before moving to the next player', () => {
+  const state = makeState({
+    players: [
+      makeMultiPlayer('user-1', [
+        makeHand([card('5', 'clubs'), card('5', 'diamonds')]),
+        makeHand([card('10', 'clubs'), card('8', 'diamonds')]),
+      ]),
+      makePlayer('user-2', [card('10', 'clubs'), card('9', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [],
+    currentTurnUserId: 'user-1',
+  });
+
+  const afterFirst = applyAction(state, 'user-1', 'stand');
+  assert.equal(afterFirst.currentTurnUserId, 'user-1');
+  assert.equal(afterFirst.currentTurnHandIndex, 1);
+
+  const afterSecond = applyAction(afterFirst, 'user-1', 'stand');
+  assert.equal(afterSecond.currentTurnUserId, 'user-2');
+  assert.equal(afterSecond.currentTurnHandIndex, 0);
+});
+
+test('double after split raises the stake of the active hand only', () => {
+  const state = makeState({
+    players: [
+      makeMultiPlayer('user-1', [
+        makeHand([card('5', 'clubs'), card('6', 'diamonds')]),
+        makeHand([card('9', 'clubs'), card('9', 'diamonds')]),
+      ]),
+      makePlayer('user-2', [card('10', 'clubs'), card('8', 'diamonds')]),
+    ],
+    dealer: makeDealer([card('10'), card('7')]),
+    deck: [card('10', 'hearts')],
+    currentTurnUserId: 'user-1',
+  });
+
+  const next = applyAction(state, 'user-1', 'double');
+  const hands = handsOf(next, 'user-1');
+
+  assert.equal(hands[0]?.bet, 20);
+  assert.equal(hands[0]?.total, 21);
+  assert.equal(hands[0]?.status, 'stood');
+  assert.equal(hands[1]?.bet, BET);
+  assert.equal(next.currentTurnUserId, 'user-1');
+  assert.equal(next.currentTurnHandIndex, 1);
+});
+
+test('settlement aggregates hands and never pays 3:2 for a 21 collected after a split', () => {
+  const state = makeState({
+    players: [
+      makeMultiPlayer('user-1', [
+        makeHand([card('A'), card('K')], { status: 'blackjack' }),
+        makeHand([card('A'), card('K')], { status: 'stood' }),
+      ]),
+    ],
+    dealer: makeDealer([card('10'), card('8')]),
+    currentTurnUserId: null,
+  });
+
+  const result = finishRound(state);
+  assert.deepEqual(result.results, [
+    {
+      userId: 'user-1',
+      net: 25,
+      hands: [
+        { outcome: 'blackjack', net: 15 },
+        { outcome: 'win', net: 10 },
+      ],
+    },
+  ]);
+  const hands = handsOf(result.state, 'user-1');
+  assert.deepEqual(
+    hands.map((hand) => hand.outcome),
+    ['blackjack', 'win'],
+  );
+
+  const dealerBlackjack = makeState({
+    players: [
+      makeMultiPlayer('user-2', [
+        makeHand([card('A'), card('K')], { status: 'blackjack' }),
+        makeHand([card('A'), card('K')], { status: 'stood' }),
+      ]),
+    ],
+    dealer: makeDealer([card('A'), card('K')]),
+    currentTurnUserId: null,
+  });
+  assert.deepEqual(finishRound(dealerBlackjack).results[0]?.hands, [
+    { outcome: 'push', net: 0 },
+    { outcome: 'lose', net: -10 },
+  ]);
 });

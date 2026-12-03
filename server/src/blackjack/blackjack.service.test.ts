@@ -16,6 +16,7 @@ import type { GameStore } from './blackjack.store.js';
 import type {
   Card,
   GameState,
+  HandState,
   PlayerState,
   Rank,
   ScoreboardEntry,
@@ -101,16 +102,10 @@ function card(rank: Rank, suit: Suit = 'spades'): Card {
   return { rank, suit };
 }
 
-function makePlayer(
-  user: AuthUser,
-  cards: readonly Card[],
-  overrides: Partial<PlayerState> = {},
-): PlayerState {
+function makeHand(cards: readonly Card[], overrides: Partial<HandState> = {}): HandState {
   const total = handTotal(cards);
   const status = total > 21 ? 'bust' : isBlackjack(cards) ? 'blackjack' : 'playing';
   return {
-    userId: user.id,
-    name: user.name,
     cards: [...cards],
     total,
     bet: 10,
@@ -119,6 +114,14 @@ function makePlayer(
     net: 0,
     ...overrides,
   };
+}
+
+function makePlayer(
+  user: AuthUser,
+  cards: readonly Card[],
+  overrides: Partial<HandState> = {},
+): PlayerState {
+  return { userId: user.id, name: user.name, hands: [makeHand(cards, overrides)] };
 }
 
 function makeDealer(cards: readonly Card[]): GameState['dealer'] {
@@ -185,10 +188,12 @@ function makeService(
 function playerById(
   state: { readonly players: readonly PlayerState[] },
   userId: string,
-): PlayerState {
+): HandState {
   const player = state.players.find((candidate) => candidate.userId === userId);
   assert.ok(player, `missing player ${userId}`);
-  return player;
+  const hand = player.hands[0];
+  assert.ok(hand, `missing first hand of ${userId}`);
+  return hand;
 }
 
 function scoreboardState(entries: readonly ScoreboardEntry[]): readonly ScoreboardEntry[] {
@@ -219,8 +224,11 @@ test('startRound uses connected non-dealer room members in room order and seeds 
     ['Alice', 'Carol'],
   );
   for (const player of view.players) {
-    assert.equal(player.cards.length, 2);
-    assert.equal(player.bet, 10);
+    assert.equal(player.hands.length, 1);
+    const hand = player.hands[0];
+    assert.ok(hand);
+    assert.equal(hand.cards.length, 2);
+    assert.equal(hand.bet, 10);
   }
   assert.deepEqual(
     view.scoreboard.map((entry) => [entry.userId, entry.score]),
@@ -391,6 +399,60 @@ test('act hit draws a card, keeps the turn, and persists the updated state', asy
   assert.equal(view.currentTurnUserId, alice.id);
   assert.equal(store.saveCount, 1);
   assert.equal(store.states.get(ROOM_ID)?.phase, 'player_turns');
+});
+
+test('act split creates two hands, advances through both, and aggregates them in the scoreboard', async () => {
+  const store = new FakeStore();
+  store.states.set(
+    ROOM_ID,
+    withDealer(
+      makeState({
+        players: [
+          makePlayer(alice, [card('10', 'clubs'), card('10', 'diamonds')]),
+          makePlayer(bob, [card('9', 'clubs'), card('9', 'diamonds')]),
+        ],
+        dealer: makeDealer([card('10'), card('7')]), // 17
+        deck: [card('K', 'hearts'), card('8', 'spades')],
+        currentTurnUserId: alice.id,
+        scoreboard: [
+          { userId: alice.id, name: 'Alice', score: 0 },
+          { userId: bob.id, name: 'Bob', score: 0 },
+        ],
+      }),
+      carol,
+      0,
+    ),
+  );
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  const afterSplit = await service.act(alice, ROOM_ID, 'split');
+  const alicePlayer = afterSplit.players.find((player) => player.userId === alice.id);
+  assert.ok(alicePlayer);
+  assert.equal(alicePlayer.hands.length, 2);
+  assert.equal(afterSplit.currentTurnUserId, alice.id);
+  assert.equal(afterSplit.currentTurnHandIndex, 0);
+
+  const afterFirstStand = await service.act(alice, ROOM_ID, 'stand');
+  assert.equal(afterFirstStand.currentTurnUserId, alice.id);
+  assert.equal(afterFirstStand.currentTurnHandIndex, 1);
+
+  const afterSecondStand = await service.act(alice, ROOM_ID, 'stand');
+  assert.equal(afterSecondStand.currentTurnUserId, bob.id);
+  assert.equal(afterSecondStand.currentTurnHandIndex, 0);
+
+  const settled = await service.act(bob, ROOM_ID, 'stand');
+  assert.equal(settled.phase, 'settled');
+  // Alice: 20 + 18 both beat the dealer 17, so her two hands add up to +20.
+  assert.deepEqual(
+    settled.scoreboard.map((entry) => [entry.userId, entry.score]),
+    [
+      [alice.id, 20],
+      [bob.id, 10],
+    ],
+  );
+  assert.deepEqual(settled.dealerPlayer, { userId: carol.id, name: 'Carol', score: -30 });
+  assert.deepEqual(store.states.get(ROOM_ID)?.dealerScores, [{ userId: carol.id, score: -30 }]);
 });
 
 test('act rejects a player who is not on turn', async () => {
@@ -609,8 +671,8 @@ test('Redis failures surface as 503 without crashing the service', async () => {
   );
 });
 
-test('startRound rejects a table with 13 connected non-dealer players', async () => {
-  const manyUsers: AuthUser[] = Array.from({ length: 14 }, (_, index) => ({
+test('startRound rejects a table with seven connected non-dealer players', async () => {
+  const manyUsers: AuthUser[] = Array.from({ length: 8 }, (_, index) => ({
     id: `user-${index}`,
     name: `Player ${index}`,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -828,7 +890,10 @@ test('dealer bank accumulates per user and survives dealer changes', async () =>
     view = await service.act(alice, ROOM_ID, 'stand');
   }
   assert.equal(view.phase, 'settled');
-  const firstNet = view.players.reduce((sum, player) => sum + player.net, 0);
+  const firstNet = view.players.reduce(
+    (sum, player) => sum + player.hands.reduce((handSum, hand) => handSum + hand.net, 0),
+    0,
+  );
   assert.deepEqual(view.dealerPlayer, {
     userId: bob.id,
     name: 'Bob',
@@ -851,7 +916,10 @@ test('dealer bank accumulates per user and survives dealer changes', async () =>
     assert.ok(guard <= 8);
     view = await service.act(alice, ROOM_ID, 'stand');
   }
-  const secondNet = view.players.reduce((sum, player) => sum + player.net, 0);
+  const secondNet = view.players.reduce(
+    (sum, player) => sum + player.hands.reduce((handSum, hand) => handSum + hand.net, 0),
+    0,
+  );
   assert.deepEqual(store.states.get(ROOM_ID)?.dealerScores, [
     { userId: bob.id, score: -firstNet },
     { userId: carol.id, score: -secondNet },

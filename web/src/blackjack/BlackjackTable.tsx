@@ -20,10 +20,13 @@ import type {
   ClientEvent,
   DealerPlayerView,
   DealerState,
+  GameView,
   HandOutcome,
+  HandState,
   Phase,
   PlayerState,
   PlayerStatus,
+  Rank,
   Suit,
 } from '../api/blackjack-api.js';
 import type { RoomMember } from '../api/rooms-api.js';
@@ -106,6 +109,43 @@ const SUIT_SYMBOLS: Record<Suit, string> = {
 };
 
 const RED_SUITS: ReadonlySet<Suit> = new Set<Suit>(['diamonds', 'hearts']);
+
+/** Card value used to decide whether two cards may be split (equal value, not only rank). */
+function cardRankValue(rank: Rank): number {
+  if (rank === 'J' || rank === 'Q' || rank === 'K') {
+    return 10;
+  }
+  if (rank === 'A') {
+    return 11;
+  }
+  return Number(rank);
+}
+
+/** Per-player hand limit of the current table size: table ceiling shared evenly, capped at 6. */
+function maxHandsPerPlayer(rules: GameView['rules'], playerCount: number): number {
+  if (playerCount <= 0) {
+    return 0;
+  }
+  return Math.min(rules.maxHandsPerPlayer, Math.floor(rules.maxHandsPerTable / playerCount));
+}
+
+function tableHandCount(players: readonly PlayerState[]): number {
+  return players.reduce((total, player) => total + player.hands.length, 0);
+}
+
+/** Split requires two cards of equal value; the first two cards are compared. */
+function canSplitCards(hand: HandState): boolean {
+  if (hand.cards.length !== 2) {
+    return false;
+  }
+  const first = hand.cards[0];
+  const second = hand.cards[1];
+  return (
+    first !== undefined &&
+    second !== undefined &&
+    cardRankValue(first.rank) === cardRankValue(second.rank)
+  );
+}
 
 const CARD_STYLE = {
   width: 44,
@@ -195,6 +235,11 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
   const betweenRounds = game !== null && (game.phase === 'lobby' || game.phase === 'settled');
   const dealerTurn = game !== null && game.phase === 'dealer_turn';
   const currentPlayer = game?.players.find((player) => player.userId === currentUser?.id) ?? null;
+  const currentTurnHandIndex = game?.currentTurnHandIndex ?? null;
+  const activeHand =
+    currentPlayer !== null && currentTurnHandIndex !== null
+      ? (currentPlayer.hands[currentTurnHandIndex] ?? null)
+      : null;
   const canSelectDealer = connectionOpen && betweenRounds;
   const canStartRound =
     connectionOpen && betweenRounds && isDealerPlayer && dealerPlayer !== null && dealerIsMember;
@@ -207,9 +252,18 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     game.phase === 'player_turns' &&
     currentUser !== null &&
     game.currentTurnUserId === currentUser.id &&
+    activeHand !== null &&
+    activeHand.status === 'playing';
+  const canDouble = isMyTurn && activeHand !== null && activeHand.cards.length === 2;
+  const handLimit = game === null ? 0 : maxHandsPerPlayer(game.rules, game.players.length);
+  const canSplit =
+    isMyTurn &&
+    game !== null &&
+    activeHand !== null &&
+    canSplitCards(activeHand) &&
     currentPlayer !== null &&
-    currentPlayer.status === 'playing';
-  const canDouble = isMyTurn && currentPlayer !== null && currentPlayer.cards.length === 2;
+    currentPlayer.hands.length < handLimit &&
+    tableHandCount(game.players) < game.rules.maxHandsPerTable;
   const isDealerDecision = connectionOpen && dealerTurn && isDealerPlayer;
   const canDealerHit = isDealerDecision && game?.dealerCanDraw === true;
   const isSpectator =
@@ -268,14 +322,25 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
           </Group>
 
           {game !== null ? (
-            <Text size="sm" c="dimmed">
-              {t('blackjack.rules', {
-                bet: game.rules.bet,
-                standsOn: game.rules.dealerStandsOn,
-                numerator: game.rules.blackjackPayout.numerator,
-                denominator: game.rules.blackjackPayout.denominator,
-              })}
-            </Text>
+            <>
+              <Text size="sm" c="dimmed">
+                {t('blackjack.rules', {
+                  bet: game.rules.bet,
+                  standsOn: game.rules.dealerStandsOn,
+                  numerator: game.rules.blackjackPayout.numerator,
+                  denominator: game.rules.blackjackPayout.denominator,
+                })}
+              </Text>
+              <Text size="sm" c="dimmed">
+                {t('blackjack.limits', {
+                  players: game.rules.maxPlayers,
+                  hands: game.rules.maxHandsPerTable,
+                })}
+                {game.players.length > 0
+                  ? ` ${t('blackjack.handLimit', { limit: handLimit })}`
+                  : ''}
+              </Text>
+            </>
           ) : null}
         </Stack>
 
@@ -343,7 +408,9 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
                       key={player.userId}
                       player={player}
                       isCurrentUser={player.userId === currentUser?.id}
-                      isTurn={game.currentTurnUserId === player.userId}
+                      activeHandIndex={
+                        game.currentTurnUserId === player.userId ? game.currentTurnHandIndex : null
+                      }
                     />
                   ))}
                 </SimpleGrid>
@@ -412,6 +479,14 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
                     disabled={!canDouble}
                   >
                     {t('blackjack.action.double')}
+                  </Button>
+                  <Button
+                    variant="light"
+                    color="grape"
+                    onClick={() => sendAction('split')}
+                    disabled={!canSplit}
+                  >
+                    {t('blackjack.action.split')}
                   </Button>
                 </>
               )}
@@ -674,11 +749,13 @@ function DealerSection({
 interface PlayerArticleProps {
   readonly player: PlayerState;
   readonly isCurrentUser: boolean;
-  readonly isTurn: boolean;
+  /** Index of the hand that is acting now, or `null` when it is not this player's turn. */
+  readonly activeHandIndex: number | null;
 }
 
-function PlayerArticle({ player, isCurrentUser, isTurn }: PlayerArticleProps) {
+function PlayerArticle({ player, isCurrentUser, activeHandIndex }: PlayerArticleProps) {
   const { t } = useTranslation();
+  const hasMultipleHands = player.hands.length > 1;
 
   return (
     <Paper
@@ -687,7 +764,7 @@ function PlayerArticle({ player, isCurrentUser, isTurn }: PlayerArticleProps) {
       withBorder
       radius="md"
       p="sm"
-      style={isTurn ? { borderColor: 'var(--mantine-color-blue-6)' } : undefined}
+      style={activeHandIndex !== null ? { borderColor: 'var(--mantine-color-blue-6)' } : undefined}
     >
       <Stack gap="xs">
         <Group justify="space-between" align="flex-start" gap="xs" wrap="wrap">
@@ -700,35 +777,97 @@ function PlayerArticle({ player, isCurrentUser, isTurn }: PlayerArticleProps) {
             ) : null}
           </Group>
           <Group gap="xs" wrap="wrap">
-            {isTurn ? (
+            {activeHandIndex !== null ? (
               <Badge color="blue" size="sm">
                 {t('blackjack.turn')}
               </Badge>
             ) : null}
-            <Badge color={PLAYER_STATUS_COLORS[player.status]} size="sm" variant="light">
-              {t(PLAYER_STATUS_LABEL_KEYS[player.status])}
-            </Badge>
+            {hasMultipleHands ? (
+              <Badge size="sm" variant="light">
+                {t('blackjack.hands.count', {
+                  count: player.hands.length,
+                })}
+              </Badge>
+            ) : null}
           </Group>
         </Group>
 
-        <CardRow cards={player.cards} label={t('blackjack.cards.player', { name: player.name })} />
+        <Stack gap="xs">
+          {player.hands.map((hand, handIndex) => (
+            <HandArticle
+              key={hand.cards.map((card) => `${card.suit}-${card.rank}`).join('-')}
+              hand={hand}
+              playerName={player.name}
+              handIndex={handIndex}
+              handCount={player.hands.length}
+              isActive={activeHandIndex === handIndex}
+            />
+          ))}
+        </Stack>
+      </Stack>
+    </Paper>
+  );
+}
 
-        <Group gap="lg" wrap="wrap">
-          <Text size="sm">{t('blackjack.total', { total: player.total })}</Text>
-          <Text size="sm">{t('blackjack.bet', { bet: player.bet })}</Text>
+interface HandArticleProps {
+  readonly hand: HandState;
+  readonly playerName: string;
+  readonly handIndex: number;
+  readonly handCount: number;
+  readonly isActive: boolean;
+}
+
+function HandArticle({ hand, playerName, handIndex, handCount, isActive }: HandArticleProps) {
+  const { t } = useTranslation();
+  const cardsLabel =
+    handCount > 1
+      ? t('blackjack.cards.playerHand', { name: playerName, index: handIndex + 1 })
+      : t('blackjack.cards.player', { name: playerName });
+
+  return (
+    <Paper
+      withBorder
+      radius="sm"
+      p="xs"
+      style={isActive ? { borderColor: 'var(--mantine-color-blue-6)' } : undefined}
+    >
+      <Stack gap="xs">
+        <Group justify="space-between" gap="xs" wrap="wrap">
+          <Group gap="xs" wrap="wrap">
+            {handCount > 1 ? (
+              <Text size="xs" c="dimmed" fw={600}>
+                {t('blackjack.hand.label', { index: handIndex + 1, total: handCount })}
+              </Text>
+            ) : null}
+            {isActive ? (
+              <Badge color="blue" size="xs">
+                {t('blackjack.turn')}
+              </Badge>
+            ) : null}
+          </Group>
+          <Badge color={PLAYER_STATUS_COLORS[hand.status]} size="sm" variant="light">
+            {t(PLAYER_STATUS_LABEL_KEYS[hand.status])}
+          </Badge>
         </Group>
 
-        {player.outcome !== null ? (
+        <CardRow cards={hand.cards} label={cardsLabel} />
+
+        <Group gap="lg" wrap="wrap">
+          <Text size="sm">{t('blackjack.total', { total: hand.total })}</Text>
+          <Text size="sm">{t('blackjack.bet', { bet: hand.bet })}</Text>
+        </Group>
+
+        {hand.outcome !== null ? (
           <Group gap="sm" wrap="wrap">
-            <Badge color={OUTCOME_COLORS[player.outcome]} size="sm">
-              {t(OUTCOME_LABEL_KEYS[player.outcome])}
+            <Badge color={OUTCOME_COLORS[hand.outcome]} size="sm">
+              {t(OUTCOME_LABEL_KEYS[hand.outcome])}
             </Badge>
             <Text
               size="sm"
               fw={600}
-              c={player.net > 0 ? 'green.7' : player.net < 0 ? 'red.7' : 'dimmed'}
+              c={hand.net > 0 ? 'green.7' : hand.net < 0 ? 'red.7' : 'dimmed'}
             >
-              {t('blackjack.roundScore', { net: formatSigned(player.net) })}
+              {t('blackjack.roundScore', { net: formatSigned(hand.net) })}
             </Text>
           </Group>
         ) : null}

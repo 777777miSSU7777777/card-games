@@ -2,7 +2,7 @@ import { Inject, Injectable, type LoggerService } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { LOGGER } from '../infra/logger/pino-logger.service.js';
 import { REDIS } from '../infra/redis/redis.module.js';
-import { handTotal, isBlackjack } from './blackjack.engine.js';
+import { BLACKJACK_RULES, handTotal, isBlackjack } from './blackjack.engine.js';
 import { errorMessageOf } from './blackjack.errors.js';
 import {
   type Card,
@@ -14,6 +14,8 @@ import {
   type GameRules,
   type GameState,
   type HandOutcome,
+  type HandState,
+  MAX_HANDS_PER_PLAYER,
   type Phase,
   type PlayerStatus,
   RANKS,
@@ -78,9 +80,11 @@ export function gameStateKey(roomId: string): string {
 
 /**
  * Snapshots written before the player-dealer feature have no `dealerPlayer`/`dealerScores`,
- * and snapshots written before readiness was added have no `readyUserIds`. Such a snapshot
- * stays readable: it is normalized to "no dealer selected", an empty bank list and an empty
- * readiness list, and the next write persists the fields. Anything else invalid stays rejected.
+ * snapshots written before readiness was added have no `readyUserIds`, snapshots written
+ * before multi-hand support store one flat hand per player, and snapshots written before split
+ * have `splitAllowed: false` and no table limits. All of them stay readable: players are
+ * wrapped into `hands: [hand]`, the turn gets hand index 0, and old rules are replaced with
+ * the current static rules. Anything else invalid stays rejected.
  */
 function normalizeLegacyState(value: unknown): unknown {
   if (!isRecord(value)) {
@@ -96,7 +100,39 @@ function normalizeLegacyState(value: unknown): unknown {
   if (!('readyUserIds' in normalized)) {
     normalized.readyUserIds = [];
   }
+  if (Array.isArray(normalized.players)) {
+    normalized.players = normalized.players.map(normalizeLegacyPlayer);
+  }
+  if (!('currentTurnHandIndex' in normalized)) {
+    normalized.currentTurnHandIndex = normalized.currentTurnUserId == null ? null : 0;
+  }
+  if (isRecord(normalized.rules) && normalized.rules.splitAllowed === false) {
+    normalized.rules = BLACKJACK_RULES;
+  }
   return normalized;
+}
+
+/** Wraps a pre-split `PlayerState` (flat cards/status) into a single-hand player. */
+function normalizeLegacyPlayer(value: unknown): unknown {
+  if (!isRecord(value) || 'hands' in value) {
+    return value;
+  }
+  const { cards, total, bet, status, outcome, net } = value;
+  if (
+    !Array.isArray(cards) ||
+    !isInteger(total) ||
+    !isInteger(bet) ||
+    typeof status !== 'string' ||
+    !(outcome === null || isOutcome(outcome)) ||
+    !isInteger(net)
+  ) {
+    return value;
+  }
+  return {
+    userId: value.userId,
+    name: value.name,
+    hands: [{ cards, total, bet, status, outcome, net }],
+  };
 }
 
 const PHASES: readonly Phase[] = ['lobby', 'player_turns', 'dealer_turn', 'settled'];
@@ -125,10 +161,35 @@ function isGameState(value: unknown): value is GameState {
     value.dealerScores.every(isDealerScoreEntry) &&
     isDealerHand(value.dealer) &&
     (value.currentTurnUserId === null || typeof value.currentTurnUserId === 'string') &&
+    (value.currentTurnHandIndex === null ||
+      (isInteger(value.currentTurnHandIndex) && value.currentTurnHandIndex >= 0)) &&
+    isCurrentTurnConsistent(value) &&
     Array.isArray(value.scoreboard) &&
     value.scoreboard.every(isScoreboardEntry) &&
     isStringArray(value.readyUserIds) &&
     isGameRules(value.rules)
+  );
+}
+
+/** The turn user and hand index are both set or both absent, and the index points at a hand. */
+function isCurrentTurnConsistent(value: Record<string, unknown>): boolean {
+  if (value.currentTurnUserId === null) {
+    return value.currentTurnHandIndex === null;
+  }
+  if (typeof value.currentTurnUserId !== 'string' || !isInteger(value.currentTurnHandIndex)) {
+    return false;
+  }
+  const players = value.players;
+  if (!Array.isArray(players)) {
+    return false;
+  }
+  const player = players.find(
+    (candidate) => isRecord(candidate) && candidate.userId === value.currentTurnUserId,
+  );
+  return (
+    isRecord(player) &&
+    Array.isArray(player.hands) &&
+    value.currentTurnHandIndex < player.hands.length
   );
 }
 
@@ -157,12 +218,24 @@ function isCard(value: unknown): value is Card {
 }
 
 function isPlayerState(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    typeof value.userId !== 'string' ||
+    typeof value.name !== 'string' ||
+    !Array.isArray(value.hands) ||
+    value.hands.length === 0 ||
+    value.hands.length > MAX_HANDS_PER_PLAYER
+  ) {
+    return false;
+  }
+  return value.hands.every(isHandState);
+}
+
+function isHandState(value: unknown): value is HandState {
   if (!isRecord(value)) {
     return false;
   }
   if (
-    typeof value.userId !== 'string' ||
-    typeof value.name !== 'string' ||
     !isCardArray(value.cards) ||
     !isInteger(value.total) ||
     value.total !== handTotal(value.cards) ||
@@ -238,9 +311,15 @@ function isGameRules(value: unknown): value is GameRules {
     value.blackjackPayout.numerator > 0 &&
     isInteger(value.blackjackPayout.denominator) &&
     value.blackjackPayout.denominator > 0 &&
-    value.splitAllowed === false &&
+    value.splitAllowed === true &&
     value.insuranceAllowed === false &&
-    value.surrenderAllowed === false
+    value.surrenderAllowed === false &&
+    isInteger(value.maxPlayers) &&
+    value.maxPlayers > 0 &&
+    isInteger(value.maxHandsPerTable) &&
+    value.maxHandsPerTable > 0 &&
+    isInteger(value.maxHandsPerPlayer) &&
+    value.maxHandsPerPlayer > 0
   );
 }
 

@@ -252,7 +252,7 @@ rm -f /tmp/cg-*   # токены и invite-коды из временных фа
 
 Драйвер использует глобальные `WebSocket` и `fetch` Node 26 — новые зависимости не нужны.
 Он подключает два сокета, авторизуется, выбирает дилера, отмечает готовность, играет раунды и
-сверяет банк дилера с `-sum(player.net)`; карты случайны, поэтому суммы и исходы в выводе
+сверяет банк дилера с `-sum(net всех рук)`; карты случайны, поэтому суммы и исходы в выводе
 могут отличаться. Если
 сервер запущен не на 8080, задайте `BASE` и `WS` перед запуском (например,
 `BASE=http://localhost:8090/api/v1 WS=ws://localhost:8090/api/v1/blackjack/ws`).
@@ -384,21 +384,32 @@ async function getJson(path, token) {
   return { status: response.status, body: await response.json() };
 }
 
-const sumNet = (players) => players.reduce((sum, player) => sum + player.net, 0);
+const sumNet = (players) =>
+  players.reduce(
+    (sum, player) => sum + player.hands.reduce((handSum, hand) => handSum + hand.net, 0),
+    0,
+  );
 
 async function playTurn(client, label) {
   const state = client.state;
   const player = state.players.find((candidate) => candidate.userId === state.currentTurnUserId);
+  const handIndex = state.currentTurnHandIndex ?? 0;
+  const hand = player.hands[handIndex];
   console.log(
-    '%s: round %d, %s total=%d bet=%d -> stand',
+    '%s: round %d, %s hand %d/%d total=%d bet=%d -> stand',
     label,
     state.round,
     player.name,
-    player.total,
-    player.bet,
+    handIndex + 1,
+    player.hands.length,
+    hand.total,
+    hand.bet,
   );
   const next = client.waitState(
-    (current) => current.phase !== 'player_turns' || current.currentTurnUserId !== player.userId,
+    (current) =>
+      current.phase !== 'player_turns' ||
+      current.currentTurnUserId !== state.currentTurnUserId ||
+      current.currentTurnHandIndex !== state.currentTurnHandIndex,
     `${label} next turn`,
   );
   client.send('stand');
@@ -558,7 +569,7 @@ check(
 state = await playRound(a, 'A', [a, b]);
 const bankB = state.dealerPlayer.score;
 check(
-  'round 1 settled: dealer bank B = -sum(player.net)',
+  'round 1 settled: dealer bank B = -sum(net всех рук)',
   bankB === -sumNet(state.players),
   `bank=${bankB} sumNet=${sumNet(state.players)}`,
 );
@@ -625,7 +636,7 @@ check(
 state = await playRound(b, 'B', [a, b]);
 const bankA = state.dealerPlayer.score;
 check(
-  'round 2 settled: dealer bank A = -sum(player.net)',
+  'round 2 settled: dealer bank A = -sum(net всех рук)',
   bankA === -sumNet(state.players),
   `bank=${bankA} sumNet=${sumNet(state.players)}`,
 );
@@ -673,7 +684,7 @@ await bClosed;
 await delay(200);
 state = await playRound(a, 'A', [a, b]);
 check(
-  'offline dealer after start: bank B grew by -sum(player.net) of round 3',
+  'offline dealer after start: bank B grew by -sum(net всех рук) of round 3',
   state.dealerPlayer.score === bankB + -sumNet(state.players),
   `bank=${state.dealerPlayer.score} expected=${bankB + -sumNet(state.players)}`,
 );
@@ -706,7 +717,7 @@ docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
 
 - `GET /rooms/:id/blackjack` до выбора дилера — `200` и `{"game":{"round":0,"phase":"lobby",
   "players":[],"dealerPlayer":null,"dealer":{"cards":[],"total":0,"hidden":false},
-  "scoreboard":[],"readyUserIds":[],...}}`;
+  "currentTurnHandIndex":null,"scoreboard":[],"readyUserIds":[],...}}`;
 - оба сокета получают `{"type":"auth_ok","data":{"userId":"..."}}`, затем `state` с одинаковым
   `GameView` для всей комнаты;
 - `start_round` без дилера — кадр `error` с `ERR_BLACKJACK_DEALER_REQUIRED`; состояние остаётся
@@ -725,20 +736,20 @@ docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
   `dealer_hit` и получает `settled` с одной дополнительной картой. Если дилер офлайн, сервер
   авто-стоит его, и наблюдается сразу `settled`;
 - после завершения хода A (`stand` или сразу при блэкджеке) — `phase: "settled"`,
-  `dealer.hidden: false` со всеми картами, у A заполнены `outcome` и `net`, банк B равен
-  `-sum(player.net)` (при `net = -10` банк `+10`), в `scoreboard` только A;
+  `dealer.hidden: false` со всеми картами, у руки A заполнены `outcome` и `net`, банк B равен
+  `-sum(net всех рук)` (при `net = -10` банк `+10`), в `scoreboard` только A;
 - повторный `set_dealer` на B в `settled` — no-op: `phase`, `round` и `players` не меняются;
 - смена дилера в `settled` на A — `lobby`: `players: []`, `dealer.cards: []`,
   `currentTurnUserId: null`; `round` и scoreboard сохранены, A как текущий дилер скрыт из
   `scoreboard`, его банк 0;
 - раунд 2: B отмечает готовность, попытка B начать раунд даёт `ERR_BLACKJACK_NOT_DEALER`;
   раунд запускает A-дилер, B — единственный играющий; A-дилер не в `players` и не в
-  `scoreboard`, банк A после расчёта равен `-sum(player.net)`;
+  `scoreboard`, банк A после расчёта равен `-sum(net всех рук)`;
 - переключение обратно на B показывает сохранённый банк B из раунда 1, а A возвращается в
   `scoreboard` с прежним счётом — банки и scoreboard ведутся per-user и не сбрасываются;
 - готовность A и B остаётся в `readyUserIds` и после раундов, и после смены дилера;
 - офлайн-дилер после старта: раунд 3 запускает B-дилер, затем закрывает сокет; раунд
-  доигрывается за A, банк B растёт на `-sum(player.net)` этого раунда, а `GET` совпадает с
+  доигрывается за A, банк B растёт на `-sum(net всех рук)` этого раунда, а `GET` совпадает с
   последним `state`;
 - драйвер печатает `All dealer checks passed.`; если хоть одна проверка не прошла — `FAIL` и
   код возврата `1`;
@@ -759,14 +770,22 @@ docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
 - **Leave/kick дилера.** Выбор остаётся в состоянии, но становится недействительным:
   `start_round` отвечает `ERR_BLACKJACK_DEALER_REQUIRED`, пока владелец не выберет другого;
   банк вышедшего сохраняется, а идущий раунд доигрывается сервером (если он был).
-- **Лимит стола.** При 13 подключённых не-дилерах `start_round` возвращает
-  `ERR_BLACKJACK_TABLE_FULL` (не `1011`); дилер в лимит не входит, поэтому за столом может быть
-  12 играющих плюс дилер — 26 карт на раздачу, 26 остаются резервом. При 12 играющих добор
-  дилера обычно укладывается в этот резерв. Если резерв всё же исчерпан (защитный редкий
-  сценарий), приходит `ERR_BLACKJACK_DECK_EXHAUSTED`, сервер не закрывает сокет generic-кодом
-  `1011`; раунд при этом остаётся в `player_turns`, `start_round` недоступен, а восстановление
+- **Лимит стола.** При 7 подключённых не-дилерах `start_round` возвращает
+  `ERR_BLACKJACK_TABLE_FULL` (не `1011`); дилер в лимит не входит, поэтому за столом может
+  быть 6 играющих плюс дилер. Всего на столе до 12 рук, лимит на игрока —
+  `min(6, floor(12 / число игроков))`. Теоретический максимум split-раунда — 26 карт
+  раздачи/split и 26 карт резерва. Если резерв всё же исчерпан (защитный редкий сценарий),
+  приходит `ERR_BLACKJACK_DECK_EXHAUSTED`, сервер не закрывает сокет generic-кодом `1011`;
+  раунд при этом остаётся в `player_turns`, `start_round` недоступен, а восстановление
   возможно только через истечение TTL (24 ч) или рестарт Redis (состояние сбрасывается в
   `lobby`). Рестарт сервера состояние сохраняет и сам по себе не помогает.
+- **Split и лимиты рук.** В раунде с парой равной стоимости отправьте `split`: в `state`
+  у игрока две руки в `hands`, `currentTurnHandIndex = 0`, обе руки имеют одну карту из пары
+  и по одной новой. После `stand` активной становится вторая рука того же игрока
+  (`currentTurnHandIndex = 1`), затем ход переходит дальше. При 6 игроках третья рука
+  отклоняется с `ERR_BLACKJACK_HAND_LIMIT_REACHED`; при 1 игроке доступно до 6 рук.
+  `split` без пары равной стоимости — `ERR_BLACKJACK_SPLIT_NOT_ALLOWED`; split тузов даёт по
+  одной карте и авто-stand обеих рук.
 - **Повреждённый Redis.** Если подменить значение ключа на JSON с `players: [null]`,
   `GET /rooms/:id/blackjack` вернёт `lobby`, а не невалидный `GameView`; следующая запись
   перезапишет ключ.
@@ -786,18 +805,18 @@ PASS GET after selection: dealerPlayer B with bank 0 (status 200)
 PASS round 1: dealer B is not in players and not in scoreboard (players=1)
 PASS round 1: dealer hand is hidden during player turns
 A: round 1, Блэкджек A total=18 bet=10 -> stand
-PASS round 1 settled: dealer bank B = -sum(player.net) (bank=10 sumNet=-10)
+PASS round 1 settled: dealer bank B = -sum(net всех рук) (bank=10 sumNet=-10)
 PASS round 1 settled: only A is on the scoreboard
 PASS same dealer in settled: phase and round unchanged
 PASS dealer switch in settled: lobby, round kept, A bank 0, A hidden from scoreboard as dealer
 PASS round 2: any member may start, dealer A is not in players/scoreboard
 B: round 2, Блэкджек B total=13 bet=10 -> stand
-PASS round 2 settled: dealer bank A = -sum(player.net) (bank=10 sumNet=-10)
+PASS round 2 settled: dealer bank A = -sum(net всех рук) (bank=10 sumNet=-10)
 PASS dealer switch back: B keeps the bank earned in round 1 (bank=10 expected=10)
 PASS dealer switch back: A returns to the scoreboard with the preserved score (score=-10 expected=-10)
 PASS offline dealer: round starts without B and B stays out of players
 A: round 3, Блэкджек A total=19 bet=10 -> stand
-PASS offline dealer: bank B grew by -sum(player.net) of round 3 (bank=20 expected=20)
+PASS offline dealer: bank B grew by -sum(net всех рук) of round 3 (bank=20 expected=20)
 PASS GET after offline round matches the last WS state (status 200)
 
 All dealer checks passed.
@@ -878,14 +897,16 @@ cd ../mobile && npm run typecheck && npm run lint
 - блекджек рассчитан на один инстанс сервера: presence и per-room lock хранятся в памяти,
   несколько инстансов не поддерживаются; mobile вне scope — стол есть только в web;
 - у блекджека нет баланса, депозитов и денежных операций — только scoreboard играющих и
-  отдельный банк дилера (тоже счёт, а не деньги); нет split, insurance и surrender; состояние,
-  scoreboard и банки дилеров живут в Redis не дольше TTL 24 ч, рестарт Redis или истечение TTL
-  начинает игру заново с `lobby` (рестарт сервера состояние сохраняет);
+  отдельный банк дилера (тоже счёт, а не деньги); нет insurance и surrender; за столом до
+  6 играющих и до 12 рук; состояние, scoreboard и банки дилеров живут в Redis не дольше TTL
+  24 ч, рестарт Redis или истечение TTL начинает игру заново с `lobby` (рестарт сервера
+  состояние сохраняет);
 - дилер — только участник комнаты, выбирает его владелец между раундами; дилер не ставит и не
   играет, его рука ведётся сервером (стоит на 17), дилер может быть офлайн; банк ведётся
   per-user (`-sum(net)`), scoreboard играющих его не включает; смена дилера в `settled`
   возвращает просмотр в `lobby`;
-- нет grace-периода на переподключение: отключение играющего в свой ход сразу авто-стоит его;
+- нет grace-периода на переподключение: отключение играющего в свой ход сразу авто-стоит
+  его активную руку (остальные руки — при переходе хода);
 - дурак и Texas Hold'em: игрового стола нет — доступны только комнаты;
 - нет передачи владения комнатой и выхода владельца: владелец может только удалить комнату;
 - состав комнаты обновляется не realtime: после leave/kick сокеты отозваны, но остальные
@@ -918,15 +939,17 @@ npm run infra:down
 | `GET /rooms/:id/blackjack` отвечает `409 ERR_BLACKJACK_NOT_BLACKJACK` | комната существует, но её `game` — не `blackjack`; стол есть только у комнат blackjack |
 | `GET /rooms/:id/blackjack` или `/health` отвечают `503` | Redis недоступен; проверьте `npm run infra:ps` и `npm run infra:logs`; WebSocket в этом случае закрывается кодом `1011` |
 | WebSocket блекджека закрывается с кодом `4401` | не прошла авторизация (невалидный/просроченный токен, чужая комната, игра не blackjack или не отправлен `auth` за 10 с) либо доступ отозван после leave/kick/delete; причина — в кадре `error` (`ERR_UNAUTHORIZED`, `ERR_ROOM_NOT_FOUND`, `ERR_BLACKJACK_NOT_BLACKJACK`) |
-| WebSocket присылает `ERR_BLACKJACK_NOT_YOUR_TURN` / `ERR_BLACKJACK_WRONG_PHASE` | действие отправлено не в свой ход/не в `player_turns`; `set_dealer`/`start_round` — во время раунда; `dealer_hit`/`dealer_stand` — не в `dealer_turn` или не выбранным дилером. Текущий ход показывает `currentTurnUserId`; в `dealer_turn` `dealerCanDraw: true` |
+| WebSocket присылает `ERR_BLACKJACK_NOT_YOUR_TURN` / `ERR_BLACKJACK_WRONG_PHASE` | действие отправлено не в свой ход/не в `player_turns`; `set_dealer`/`start_round` — во время раунда; `dealer_hit`/`dealer_stand` — не в `dealer_turn` или не выбранным дилером. Активную руку показывают `currentTurnUserId` и `currentTurnHandIndex`; в `dealer_turn` `dealerCanDraw: true` |
 | стол завис в `dealer_turn` | дилер онлайн и ещё не нажал «Добрать»/«Хватит» — это ожидаемо, таймаута нет; если дилер офлайн, сервер авто-стоит его. Смена дилера в этой фазе запрещена |
 | WebSocket присылает `ERR_BLACKJACK_DEALER_REQUIRED` | владелец ещё не выбрал дилера или выбранный дилер вышел/исключён из комнаты; выберите дилера заново кадром `set_dealer` |
 | WebSocket присылает `ERR_BLACKJACK_DEALER_FORBIDDEN` | `set_dealer` отправил не владелец комнаты — выбирать дилера может только он |
 | WebSocket присылает `ERR_BLACKJACK_INVALID_DEALER` | `set_dealer` с `userId` пользователя, которого нет среди участников комнаты |
 | WebSocket присылает `ERR_BLACKJACK_NO_PLAYERS` | нет подключённых не-дилеров: дилер не играет, поэтому помимо него нужен хотя бы один подключённый участник |
-| WebSocket присылает `ERR_BLACKJACK_TABLE_FULL` | в комнате больше 12 подключённых не-дилеров (дилер в лимит не входит); начните раунд с меньшим составом |
-| WebSocket присылает `ERR_BLACKJACK_DECK_EXHAUSTED` | защитный редкий сценарий: резерв колоды исчерпан (до 26 карт при полном столе из 12 играющих). Раунд остаётся в `player_turns`, `start_round` недоступен; восстановление — только истечение TTL (24 ч) или рестарт Redis (сброс в `lobby`). Рестарт сервера state сохраняет и не помогает |
+| WebSocket присылает `ERR_BLACKJACK_TABLE_FULL` | в комнате больше 6 подключённых не-дилеров (дилер в лимит не входит); начните раунд с меньшим составом |
+| WebSocket присылает `ERR_BLACKJACK_DECK_EXHAUSTED` | защитный редкий сценарий: резерв колоды исчерпан (до 26 карт при полном split-раунде: 6 игроков × 2 руки). Раунд остаётся в `player_turns`, `start_round` недоступен; восстановление — только истечение TTL (24 ч) или рестарт Redis (сброс в `lobby`). Рестарт сервера state сохраняет и не помогает |
 | WebSocket присылает `ERR_BLACKJACK_DOUBLE_NOT_ALLOWED` | `double` доступен только на первых двух картах, не на блэкджеке и только в статусе `playing` |
+| WebSocket присылает `ERR_BLACKJACK_SPLIT_NOT_ALLOWED` | `split` доступен только на первых двух картах равной стоимости (например, `K`+`Q`) в статусе `playing`; тузы после split уже авто-стоят |
+| WebSocket присылает `ERR_BLACKJACK_HAND_LIMIT_REACHED` | превышен лимит рук: 12 на столе или `min(6, floor(12 / число игроков))` на игрока (6 игроков → 2, 1 игрок → 6) |
 | после паузы блекджек начался заново с `lobby` | истёк TTL состояния (24 ч) или перезапускался Redis без персистентности — scoreboard и банки дилеров потеряны; это ожидаемо |
 | `npm test` падает с `test at dist` / `MODULE_NOT_FOUND` | запущен Node 24; проект требует Node 26 (`node --version`) |
 | API отвечает `401 ERR_INVALID_RECOVERY_CODE` | код неверный или не существует; регистр, дефисы и пробелы не важны, `O`→`0`, `I`/`L`→`1` |

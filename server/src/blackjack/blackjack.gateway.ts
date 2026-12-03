@@ -284,6 +284,7 @@ export class BlackjackGateway
       event !== 'hit' &&
       event !== 'stand' &&
       event !== 'double' &&
+      event !== 'split' &&
       event !== 'dealer_hit' &&
       event !== 'dealer_stand'
     ) {

@@ -34,18 +34,24 @@ export type PlayerStatus = 'playing' | 'stood' | 'bust' | 'blackjack';
 /** Settlement outcome; `blackjack` means a natural blackjack win paid 3:2. */
 export type HandOutcome = 'win' | 'lose' | 'push' | 'blackjack';
 
-/** Public state of a player in the current round. */
-export interface PlayerState {
-  readonly userId: string;
-  readonly name: string;
-  cards: Card[];
+/** Public state of one hand. A player has one hand after the deal and more after splits. */
+export interface HandState {
+  readonly cards: Card[];
   readonly total: number;
+  /** Current stake of this hand: the base bet or its double. */
   readonly bet: number;
   readonly status: PlayerStatus;
   /** `null` until the round is settled. */
   readonly outcome: HandOutcome | null;
-  /** Score delta of the round, `0` until the round is settled. */
+  /** Score delta of this hand, `0` until the round is settled. */
   readonly net: number;
+}
+
+/** Public state of a player in the current round; a player owns one or more hands. */
+export interface PlayerState {
+  readonly userId: string;
+  readonly name: string;
+  readonly hands: HandState[];
 }
 
 /**
@@ -85,9 +91,13 @@ export interface GameRules {
     readonly numerator: number;
     readonly denominator: number;
   };
-  readonly splitAllowed: false;
+  readonly splitAllowed: true;
   readonly insuranceAllowed: false;
   readonly surrenderAllowed: false;
+  /** Hard table limits; the per-player hand limit depends on the number of players. */
+  readonly maxPlayers: number;
+  readonly maxHandsPerTable: number;
+  readonly maxHandsPerPlayer: number;
 }
 
 /** Public snapshot of the game; identical for every subscriber of a room. */
@@ -105,6 +115,8 @@ export interface GameView {
   readonly dealerCanDraw: boolean;
   /** User whose turn it is, or `null` in `lobby`, `dealer_turn` and `settled`. */
   readonly currentTurnUserId: string | null;
+  /** Index of the active hand inside `currentTurnUserId`'s hands; `null` outside turns. */
+  readonly currentTurnHandIndex: number | null;
   scoreboard: ScoreboardEntry[];
   /** Room members who marked themselves ready for the next round, in room member order. */
   readyUserIds: string[];
@@ -112,7 +124,7 @@ export interface GameView {
 }
 
 /** Player actions accepted during `player_turns`. */
-export type BlackjackAction = 'hit' | 'stand' | 'double';
+export type BlackjackAction = 'hit' | 'stand' | 'double' | 'split';
 
 /** Empty payload of client frames that carry no data. */
 export type EmptyPayload = Record<string, never>;
@@ -206,6 +218,8 @@ export const BLACKJACK_ERROR_CODES = [
   'ERR_BLACKJACK_NOT_YOUR_TURN',
   'ERR_BLACKJACK_INVALID_ACTION',
   'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED',
+  'ERR_BLACKJACK_SPLIT_NOT_ALLOWED',
+  'ERR_BLACKJACK_HAND_LIMIT_REACHED',
   'ERR_BLACKJACK_DEALER_REQUIRED',
   'ERR_BLACKJACK_DEALER_FORBIDDEN',
   'ERR_BLACKJACK_INVALID_DEALER',
@@ -334,6 +348,37 @@ function isDealerPlayerView(value: unknown): value is DealerPlayerView {
   );
 }
 
+function isPlayerStatus(value: unknown): value is PlayerStatus {
+  return value === 'playing' || value === 'stood' || value === 'bust' || value === 'blackjack';
+}
+
+function isHandOutcome(value: unknown): value is HandOutcome {
+  return value === 'win' || value === 'lose' || value === 'push' || value === 'blackjack';
+}
+
+function isHandState(value: unknown): value is HandState {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.cards) &&
+    typeof value.total === 'number' &&
+    typeof value.bet === 'number' &&
+    isPlayerStatus(value.status) &&
+    (value.outcome === null || isHandOutcome(value.outcome)) &&
+    typeof value.net === 'number'
+  );
+}
+
+function isPlayerState(value: unknown): value is PlayerState {
+  return (
+    isRecord(value) &&
+    typeof value.userId === 'string' &&
+    typeof value.name === 'string' &&
+    Array.isArray(value.hands) &&
+    value.hands.length > 0 &&
+    value.hands.every(isHandState)
+  );
+}
+
 function isGameView(value: unknown): value is GameView {
   return (
     isRecord(value) &&
@@ -341,10 +386,12 @@ function isGameView(value: unknown): value is GameView {
     typeof value.round === 'number' &&
     isPhase(value.phase) &&
     Array.isArray(value.players) &&
+    value.players.every(isPlayerState) &&
     (value.dealerPlayer === null || isDealerPlayerView(value.dealerPlayer)) &&
     isDealerState(value.dealer) &&
     typeof value.dealerCanDraw === 'boolean' &&
     (value.currentTurnUserId === null || typeof value.currentTurnUserId === 'string') &&
+    (value.currentTurnHandIndex === null || typeof value.currentTurnHandIndex === 'number') &&
     Array.isArray(value.scoreboard) &&
     Array.isArray(value.readyUserIds) &&
     value.readyUserIds.every((userId) => typeof userId === 'string') &&

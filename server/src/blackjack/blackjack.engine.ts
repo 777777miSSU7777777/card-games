@@ -12,7 +12,10 @@ import {
   type GameState,
   type GameView,
   type HandOutcome,
+  type HandState,
+  MAX_HANDS_PER_PLAYER,
   MAX_ROUND_PLAYERS,
+  MAX_TABLE_HANDS,
   type PlayerState,
   RANKS,
   type ScoreboardEntry,
@@ -31,10 +34,30 @@ export const BLACKJACK_RULES = {
   doubleBet: BET * 2,
   dealerStandsOn: DEALER_STANDS_ON,
   blackjackPayout: { numerator: 3, denominator: 2 },
-  splitAllowed: false,
+  splitAllowed: true,
   insuranceAllowed: false,
   surrenderAllowed: false,
+  maxPlayers: MAX_ROUND_PLAYERS,
+  maxHandsPerTable: MAX_TABLE_HANDS,
+  maxHandsPerPlayer: MAX_HANDS_PER_PLAYER,
 } as const satisfies GameRules;
+
+/**
+ * Per-player hand limit of a round with `playerCount` participants: the table ceiling is
+ * shared evenly, but a single player never gets more than `MAX_HANDS_PER_PLAYER`.
+ * Examples: 1 or 2 players -> 6, 3 -> 4, 4 -> 3, 5 or 6 -> 2.
+ */
+export function maxHandsForPlayerCount(playerCount: number): number {
+  if (playerCount <= 0) {
+    return 0;
+  }
+  return Math.min(MAX_HANDS_PER_PLAYER, Math.floor(MAX_TABLE_HANDS / playerCount));
+}
+
+/** Total number of hands on the table, including settled, bust and split hands. */
+export function tableHandCount(players: readonly PlayerState[]): number {
+  return players.reduce((total, player) => total + player.hands.length, 0);
+}
 
 /** Minimal player data needed to start a round. */
 export interface RoundPlayerInput {
@@ -62,11 +85,17 @@ export interface DealRoundContext {
   readonly readyUserIds: readonly string[];
 }
 
-/** Per-player outcome of a settled round; the service applies these to the scoreboard. */
-export interface RoundResult {
-  readonly userId: string;
+/** One settled hand of a player; a player has one entry per hand after splits. */
+export interface RoundHandResult {
   readonly outcome: HandOutcome;
   readonly net: number;
+}
+
+/** Per-player outcome of a settled round; `net` is the sum of all of the player's hands. */
+export interface RoundResult {
+  readonly userId: string;
+  readonly net: number;
+  readonly hands: readonly RoundHandResult[];
 }
 
 /** New state plus the round results produced by `finishRound`. */
@@ -92,12 +121,6 @@ interface DrawnCard {
 }
 
 interface Settlement {
-  readonly outcome: HandOutcome;
-  readonly net: number;
-}
-
-interface SettledPlayer {
-  readonly player: PlayerState;
   readonly outcome: HandOutcome;
   readonly net: number;
 }
@@ -238,16 +261,11 @@ export function dealRound(
     return {
       userId: player.userId,
       name: player.name,
-      cards,
-      total: handTotal(cards),
-      bet: BET,
-      status: isBlackjack(cards) ? 'blackjack' : 'playing',
-      outcome: null,
-      net: 0,
+      hands: [dealHand(cards)],
     };
   });
 
-  const currentTurnUserId = dealtPlayers.find((player) => player.status === 'playing')?.userId;
+  const firstTurn = firstPlayingHand(dealtPlayers);
   const state: GameState = {
     roomId: context.roomId,
     round: context.round,
@@ -257,7 +275,8 @@ export function dealRound(
     dealerPlayer,
     dealerScores: [...context.dealerScores],
     dealer: { cards: dealerCards, total: handTotal(dealerCards) },
-    currentTurnUserId: currentTurnUserId ?? null,
+    currentTurnUserId: firstTurn?.userId ?? null,
+    currentTurnHandIndex: firstTurn?.handIndex ?? null,
     scoreboard: [...context.scoreboard],
     readyUserIds: [...context.readyUserIds],
     rules: context.rules,
@@ -269,39 +288,45 @@ export function dealRound(
 
 /**
  * Applies one action and returns a new state. The source state and its arrays are never
- * mutated. When the action ends the last player's turn, the dealer plays and the round
- * settles within the same call; callers therefore always receive a valid state.
+ * mutated. When the action ends the last hand, the dealer plays and the round settles within
+ * the same call; callers therefore always receive a valid state.
  */
 export function applyAction(state: GameState, userId: string, action: BlackjackAction): GameState {
   if (state.phase !== 'player_turns') {
     throw new BlackjackEngineError('ERR_BLACKJACK_WRONG_PHASE', 'The round is not in progress');
   }
 
-  const currentIndex = state.players.findIndex((player) => player.userId === userId);
-  const player = currentIndex === -1 ? undefined : state.players[currentIndex];
-  if (!player || state.currentTurnUserId !== userId) {
+  const playerIndex = state.players.findIndex((player) => player.userId === userId);
+  const player = playerIndex === -1 ? undefined : state.players[playerIndex];
+  const handIndex = state.currentTurnHandIndex ?? 0;
+  const hand = player?.hands[handIndex];
+  if (!player || state.currentTurnUserId !== userId || !hand) {
     throw new BlackjackEngineError('ERR_BLACKJACK_NOT_YOUR_TURN', 'It is not your turn');
   }
-  if (player.status !== 'playing') {
+  if (hand.status !== 'playing') {
     throw new BlackjackEngineError('ERR_BLACKJACK_INVALID_ACTION', 'The player cannot act now');
   }
 
   let deck = state.deck;
-  let updatedPlayer: PlayerState;
+  let hands: readonly HandState[];
 
   switch (action) {
     case 'hit': {
       const drawn = drawCard(deck);
       deck = drawn.deck;
-      updatedPlayer = withHand(player, [...player.cards, drawn.card], player.bet);
+      hands = replaceHand(
+        player.hands,
+        handIndex,
+        withHand(hand, [...hand.cards, drawn.card], hand.bet),
+      );
       break;
     }
     case 'stand': {
-      updatedPlayer = { ...player, status: 'stood' };
+      hands = replaceHand(player.hands, handIndex, { ...hand, status: 'stood' });
       break;
     }
     case 'double': {
-      if (player.cards.length !== 2 || isBlackjack(player.cards)) {
+      if (hand.cards.length !== 2 || isBlackjack(hand.cards)) {
         throw new BlackjackEngineError(
           'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED',
           'Double is only allowed on the first two cards of a non-blackjack hand',
@@ -309,7 +334,17 @@ export function applyAction(state: GameState, userId: string, action: BlackjackA
       }
       const drawn = drawCard(deck);
       deck = drawn.deck;
-      updatedPlayer = withDoubleHand(player, [...player.cards, drawn.card], BET * 2);
+      hands = replaceHand(
+        player.hands,
+        handIndex,
+        withDoubleHand(hand, [...hand.cards, drawn.card], BET * 2),
+      );
+      break;
+    }
+    case 'split': {
+      const split = splitHand(state, player, handIndex, deck);
+      deck = split.deck;
+      hands = split.hands;
       break;
     }
     default: {
@@ -318,20 +353,120 @@ export function applyAction(state: GameState, userId: string, action: BlackjackA
   }
 
   const players = state.players.map((candidate, index) =>
-    index === currentIndex ? updatedPlayer : candidate,
+    index === playerIndex ? { ...player, hands } : candidate,
   );
-  const nextPlayer =
-    updatedPlayer.status === 'playing'
-      ? updatedPlayer
-      : players.slice(currentIndex + 1).find((candidate) => candidate.status === 'playing');
+  // The split source index now points at the first split hand; a hand that can still act stays
+  // current, otherwise the search moves to the next hand of this player and then to the next.
+  const next = nextPlayingHand(players, playerIndex, handIndex);
   const nextState: GameState = {
     ...state,
     deck,
     players,
-    currentTurnUserId: nextPlayer?.userId ?? null,
+    currentTurnUserId: next?.userId ?? null,
+    currentTurnHandIndex: next?.handIndex ?? null,
   };
 
-  return nextState.currentTurnUserId === null ? finishPlayerTurns(nextState) : nextState;
+  return next === null ? finishPlayerTurns(nextState) : nextState;
+}
+
+interface PlayingHandRef {
+  readonly userId: string;
+  readonly handIndex: number;
+}
+
+/** First hand with status `playing`, in player order and then hand order. */
+function firstPlayingHand(players: readonly PlayerState[]): PlayingHandRef | null {
+  for (const player of players) {
+    const handIndex = player.hands.findIndex((hand) => hand.status === 'playing');
+    if (handIndex !== -1) {
+      return { userId: player.userId, handIndex };
+    }
+  }
+  return null;
+}
+
+/**
+ * Next hand that must act after the current one. The current hand is returned while it is
+ * still `playing`; otherwise the search continues with the next hand of the same player, then
+ * with the following players.
+ */
+function nextPlayingHand(
+  players: readonly PlayerState[],
+  playerIndex: number,
+  handIndex: number,
+): PlayingHandRef | null {
+  const player = players[playerIndex];
+  if (!player) {
+    return null;
+  }
+  const current = player.hands[handIndex];
+  if (current?.status === 'playing') {
+    return { userId: player.userId, handIndex };
+  }
+  for (let index = handIndex + 1; index < player.hands.length; index += 1) {
+    if (player.hands[index]?.status === 'playing') {
+      return { userId: player.userId, handIndex: index };
+    }
+  }
+  return firstPlayingHand(players.slice(playerIndex + 1));
+}
+
+interface SplitResult {
+  readonly deck: readonly Card[];
+  readonly hands: readonly HandState[];
+}
+
+/**
+ * Splits the current two-card hand of equal value into two hands, drawing one new card for
+ * each. Split aces receive exactly one card and stand automatically. Every split hand keeps
+ * the source stake and is never a natural blackjack.
+ */
+function splitHand(
+  state: GameState,
+  player: PlayerState,
+  handIndex: number,
+  deck: readonly Card[],
+): SplitResult {
+  const hand = player.hands[handIndex];
+  if (hand?.cards.length !== 2) {
+    throw new BlackjackEngineError(
+      'ERR_BLACKJACK_SPLIT_NOT_ALLOWED',
+      'Split is only allowed on the first two cards of a hand',
+    );
+  }
+  const first = getCard(hand.cards, 0);
+  const second = getCard(hand.cards, 1);
+  if (cardValue(first) !== cardValue(second)) {
+    throw new BlackjackEngineError(
+      'ERR_BLACKJACK_SPLIT_NOT_ALLOWED',
+      'Split is only allowed when both cards have the same value',
+    );
+  }
+  if (tableHandCount(state.players) >= MAX_TABLE_HANDS) {
+    throw new BlackjackEngineError(
+      'ERR_BLACKJACK_HAND_LIMIT_REACHED',
+      `A table supports at most ${MAX_TABLE_HANDS} hands`,
+    );
+  }
+  if (player.hands.length >= maxHandsForPlayerCount(state.players.length)) {
+    throw new BlackjackEngineError(
+      'ERR_BLACKJACK_HAND_LIMIT_REACHED',
+      'This player has reached the hand limit for the current table size',
+    );
+  }
+
+  const firstDraw = drawCard(deck);
+  const secondDraw = drawCard(firstDraw.deck);
+  const aceSplit = first.rank === 'A';
+  const hands = [...player.hands];
+  hands.splice(
+    handIndex,
+    1,
+    dealSplitHand([first, firstDraw.card], hand.bet, aceSplit),
+    dealSplitHand([second, secondDraw.card], hand.bet, aceSplit),
+  );
+
+  return { deck: secondDraw.deck, hands };
 }
 
 /**
@@ -364,7 +499,7 @@ export function finishPlayerTurns(state: GameState): GameState {
   if (state.phase !== 'player_turns') {
     throw new BlackjackEngineError('ERR_BLACKJACK_WRONG_PHASE', 'There is no round to finish');
   }
-  if (state.players.some((player) => player.status === 'playing')) {
+  if (state.players.some((player) => player.hands.some((hand) => hand.status === 'playing'))) {
     throw new BlackjackEngineError(
       'ERR_BLACKJACK_WRONG_PHASE',
       'The round still has players who can act',
@@ -384,6 +519,7 @@ export function finishPlayerTurns(state: GameState): GameState {
     deck,
     dealer: { cards: dealerCards, total: handTotal(dealerCards) },
     currentTurnUserId: null,
+    currentTurnHandIndex: null,
   };
 
   // Only a soft 17 with a selected dealer-player gives an optional decision; everything else
@@ -450,18 +586,16 @@ export function finishRound(state: GameState): FinishRoundResult {
   return { state: finished, results: roundResults(finished.players) };
 }
 
-/** Computes the final player outcomes against the dealer's final hand. */
+/** Computes the final outcomes of every hand against the dealer's final hand. */
 function settleRound(state: GameState): GameState {
   const dealerTotal = handTotal(state.dealer.cards);
   const dealerBlackjack = isBlackjack(state.dealer.cards);
-  const settlements: SettledPlayer[] = state.players.map((player) => {
-    const settlement = settlePlayer(player, dealerTotal, dealerBlackjack);
-    return { player, outcome: settlement.outcome, net: settlement.net };
-  });
-  const players = settlements.map(({ player, outcome, net }) => ({
+  const players = state.players.map((player) => ({
     ...player,
-    outcome,
-    net,
+    hands: player.hands.map((hand) => {
+      const settlement = settleHand(hand, dealerTotal, dealerBlackjack);
+      return { ...hand, outcome: settlement.outcome, net: settlement.net };
+    }),
   }));
 
   return {
@@ -470,6 +604,7 @@ function settleRound(state: GameState): GameState {
     players,
     dealer: { cards: state.dealer.cards, total: dealerTotal },
     currentTurnUserId: null,
+    currentTurnHandIndex: null,
   };
 }
 
@@ -493,6 +628,7 @@ export function toView(state: GameState): GameView {
       dealer: { cards: [], total: 0, hidden: false },
       dealerCanDraw: false,
       currentTurnUserId: null,
+      currentTurnHandIndex: null,
       scoreboard,
       readyUserIds: [...state.readyUserIds],
       rules: state.rules,
@@ -514,6 +650,7 @@ export function toView(state: GameState): GameView {
       },
       dealerCanDraw: false,
       currentTurnUserId: state.currentTurnUserId,
+      currentTurnHandIndex: state.currentTurnHandIndex,
       scoreboard,
       readyUserIds: [...state.readyUserIds],
       rules: state.rules,
@@ -533,6 +670,7 @@ export function toView(state: GameState): GameView {
     },
     dealerCanDraw: state.phase === 'dealer_turn',
     currentTurnUserId: null,
+    currentTurnHandIndex: null,
     scoreboard,
     readyUserIds: [...state.readyUserIds],
     rules: state.rules,
@@ -578,52 +716,96 @@ function drawCard(deck: readonly Card[]): DrawnCard {
   return { card, deck: rest };
 }
 
-function withHand(player: PlayerState, cards: readonly Card[], bet: number): PlayerState {
-  const total = handTotal(cards);
-  const status = total > 21 ? 'bust' : total === 21 ? 'stood' : 'playing';
-  return { ...player, cards, total, bet, status };
+/** First hand of a freshly dealt player: a two-card 21 is a natural blackjack. */
+function dealHand(cards: readonly Card[]): HandState {
+  return {
+    cards: [...cards],
+    total: handTotal(cards),
+    bet: BET,
+    status: isBlackjack(cards) ? 'blackjack' : 'playing',
+    outcome: null,
+    net: 0,
+  };
 }
 
 /**
- * A double always ends the player's turn: bust on more than 21, otherwise stood, even when
- * the drawn card brings the total below 21.
+ * One split hand. Both split aces receive their one card and stand immediately, so they never
+ * act again. Other split hands follow the usual total rules; a split 21 is not a blackjack.
  */
-function withDoubleHand(player: PlayerState, cards: readonly Card[], bet: number): PlayerState {
+function dealSplitHand(cards: readonly Card[], bet: number, aceSplit: boolean): HandState {
   const total = handTotal(cards);
-  return { ...player, cards, total, bet, status: total > 21 ? 'bust' : 'stood' };
+  const status: HandState['status'] = aceSplit
+    ? 'stood'
+    : total > 21
+      ? 'bust'
+      : total === 21
+        ? 'stood'
+        : 'playing';
+  return { cards: [...cards], total, bet, status, outcome: null, net: 0 };
 }
 
-function settlePlayer(
-  player: PlayerState,
-  dealerTotal: number,
-  dealerBlackjack: boolean,
-): Settlement {
-  if (player.total > 21) {
-    return { outcome: 'lose', net: -player.bet };
+function replaceHand(
+  hands: readonly HandState[],
+  index: number,
+  updated: HandState,
+): readonly HandState[] {
+  return hands.map((hand, handIndex) => (handIndex === index ? updated : hand));
+}
+
+function withHand(hand: HandState, cards: readonly Card[], bet: number): HandState {
+  const total = handTotal(cards);
+  const status = total > 21 ? 'bust' : total === 21 ? 'stood' : 'playing';
+  return { ...hand, cards, total, bet, status };
+}
+
+/**
+ * A double always ends the hand: bust on more than 21, otherwise stood, even when the drawn
+ * card brings the total below 21.
+ */
+function withDoubleHand(hand: HandState, cards: readonly Card[], bet: number): HandState {
+  const total = handTotal(cards);
+  return { ...hand, cards, total, bet, status: total > 21 ? 'bust' : 'stood' };
+}
+
+/**
+ * Settles one hand against the dealer. Only the `blackjack` status marks a natural blackjack:
+ * a 21 collected after a split is paid 1:1 and pushes only a dealer 21 that is not a natural.
+ */
+function settleHand(hand: HandState, dealerTotal: number, dealerBlackjack: boolean): Settlement {
+  if (hand.total > 21) {
+    return { outcome: 'lose', net: -hand.bet };
   }
   if (dealerBlackjack) {
-    if (isBlackjack(player.cards)) {
+    if (hand.status === 'blackjack') {
       return { outcome: 'push', net: 0 };
     }
-    return { outcome: 'lose', net: -player.bet };
+    return { outcome: 'lose', net: -hand.bet };
   }
-  if (isBlackjack(player.cards)) {
-    return { outcome: 'blackjack', net: (player.bet * 3) / 2 };
+  if (hand.status === 'blackjack') {
+    return { outcome: 'blackjack', net: (hand.bet * 3) / 2 };
   }
-  if (dealerTotal > 21 || player.total > dealerTotal) {
-    return { outcome: 'win', net: player.bet };
+  if (dealerTotal > 21 || hand.total > dealerTotal) {
+    return { outcome: 'win', net: hand.bet };
   }
-  if (player.total < dealerTotal) {
-    return { outcome: 'lose', net: -player.bet };
+  if (hand.total < dealerTotal) {
+    return { outcome: 'lose', net: -hand.bet };
   }
   return { outcome: 'push', net: 0 };
 }
 
 function roundResults(players: readonly PlayerState[]): readonly RoundResult[] {
   return players.map((player) => {
-    if (player.outcome === null) {
-      throw new Error('A settled player has no outcome');
+    const hands: RoundHandResult[] = [];
+    for (const hand of player.hands) {
+      if (hand.outcome === null) {
+        throw new Error('A settled player has no outcome');
+      }
+      hands.push({ outcome: hand.outcome, net: hand.net });
     }
-    return { userId: player.userId, outcome: player.outcome, net: player.net };
+    return {
+      userId: player.userId,
+      net: hands.reduce((sum, hand) => sum + hand.net, 0),
+      hands,
+    };
   });
 }

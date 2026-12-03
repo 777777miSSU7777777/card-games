@@ -38,6 +38,7 @@ const LOBBY: GameView = {
   dealer: { cards: [], total: 0, hidden: false },
   dealerCanDraw: false,
   currentTurnUserId: null,
+  currentTurnHandIndex: null,
   scoreboard: [],
   readyUserIds: [],
   rules: BLACKJACK_RULES,
@@ -325,6 +326,19 @@ test('set_dealer surfaces dealer errors as recoverable error frames', async () =
     assert.equal(error.data.code, 'ERR_BLACKJACK_DEALER_FORBIDDEN');
   }
   assert.equal(socket.closed, null);
+  await gateway.handleDisconnect(socket as unknown as WebSocket);
+  gateway.onModuleDestroy();
+});
+
+test('split is accepted as a player action', async () => {
+  const { gateway } = makeGateway();
+  const socket = new FakeSocket();
+  await authenticate(gateway, socket);
+
+  socket.emit('message', JSON.stringify({ event: 'split', data: {} }));
+
+  const state = await waitForFrame(socket, (frame) => frame.type === 'state', 'split state');
+  assert.equal(state.type, 'state');
   await gateway.handleDisconnect(socket as unknown as WebSocket);
   gateway.onModuleDestroy();
 });

@@ -15,7 +15,9 @@ Mobile и другие игры вне scope.
   и рука этого дилера ведётся сервером;
 - одна колода 52 карты, перемешивание на каждый раунд;
 - фиксированная ставка 10, `double` повышает её до 20;
-- `hit`, `stand`, `double`; без split, insurance и surrender;
+- `hit`, `stand`, `double`, `split`; без insurance и surrender;
+- за столом до 6 играющих, до 12 рук всего; лимит рук на игрока зависит от числа игроков:
+  `min(6, floor(12 / число игроков))` (1–2 игрока → 6, 3 → 4, 4 → 3, 5–6 → 2);
 - дилер добирает до 17, а на мягких 17 дилер-игрок может добрать одну карту или сказать
   «Хватит»; блэкджек платит 3:2, обычная победа 1:1, push 0;
 - баланса нет: играющие копят scoreboard (сумма net по раундам), у каждого дилера отдельный
@@ -32,8 +34,9 @@ Mobile и другие игры вне scope.
 - `2`…`10` — номинал, `J`/`Q`/`K` — 10, туз — 11 или 1 (выбирается так, чтобы сумма была
   максимальной и не превышала 21).
 - Сумма руки (`total`) — сумма стоимостей карт с оптимальным тузом. Перебор (`bust`) — больше 21.
-- Естественный блэкджек (`blackjack`) — ровно две карты с суммой 21. 21, собранные тремя и
-  более картами, блэкджеком не считаются.
+- Естественный блэкджек (`blackjack`) — ровно две карты с суммой 21, полученные в первой
+  раздаче. 21, собранные тремя и более картами, а также любые 21 после split блэкджеком не
+  считаются и платят 1:1.
 - Колода перемешивается заново перед каждым раундом. В проде используется
   `crypto.randomInt`, в тестах — инъекция детерминированного RNG. `Math.random` запрещён.
 - Порядок колоды и алгоритм перемешивания — деталь реализации. Верх колоды — `deck[0]`;
@@ -43,8 +46,12 @@ Mobile и другие игры вне scope.
 
 - В начале раунда каждый игрок автоматически ставит `BET = 10`. Отдельного подтверждения
   ставки нет; баланса и проверки достаточности средств нет.
-- `double` возможен только на первых двух картах и не на блэкджеке: ставка становится 20,
-  игрок получает ровно одну карту и автоматически завершает ход.
+- `double` возможен только на первых двух картах и не на блэкджеке: ставка руки становится
+  20, игрок получает ровно одну карту и автоматически завершает ход.
+- `split` разрешён на первых двух картах **равной стоимости** (например, `K`+`Q` или
+  `10`+`J`, не только одинаковый ранг). Исходная ставка 10 копируется в обе новые руки,
+  поэтому split увеличивает экспозицию игрока на 10 за каждую новую руку. `double` после
+  split разрешён; split тузов — особый случай (§2.5).
 - Выплаты считаются в целых единицах score, без float:
 
 | Исход | `outcome` | `net` при ставке 10 | `net` при ставке 20 (double) |
@@ -66,7 +73,7 @@ Mobile и другие игры вне scope.
 | Фаза | Что происходит | Какие события принимаются |
 |---|---|---|
 | `lobby` | Игра ещё не начиналась; `round = 0`, рук нет; дилер может быть уже выбран | `set_dealer`, `set_ready`, `start_round` |
-| `player_turns` | Идёт раунд, игроки ходят по очереди | `hit`, `stand`, `double` |
+| `player_turns` | Идёт раунд, игроки ходят по очереди | `hit`, `stand`, `double`, `split` |
 | `dealer_turn` | Игроки закончили, карты дилера раскрыты, у дилера soft 17 | `dealer_hit`, `dealer_stand` |
 | `settled` | Раунд рассчитан, карты дилера раскрыты | `set_dealer`, `set_ready`, `start_round` для следующего раунда |
 
@@ -90,15 +97,16 @@ Mobile и другие игры вне scope.
   Готовность выставляется кадром `set_ready` и сохраняется между раундами и сменами дилера
   (§2.12).
 - Дилер не входит в `players` и не делает ставку. За столом может быть не больше
-  `MAX_ROUND_PLAYERS = 12` играющих (дилер не считается): на раздачу уходит 12 × 2 + 2 = 26
-  карт, 26 карт остаются резервом на hit/double и добор дилера. При 13+ подключённых
-  не-дилерах сервер отвечает `ERR_BLACKJACK_TABLE_FULL`. Если резерв всё же исчерпан
-  (игроки долго добирают), вместо generic 1011 приходит `ERR_BLACKJACK_DECK_EXHAUSTED`.
-  Это защитный и редкий сценарий: при 12 игроках добор дилера обычно укладывается в
-  26 карт резерва. После `ERR_BLACKJACK_DECK_EXHAUSTED` раунд остаётся в `player_turns`,
-  `start_round` недоступен, а восстановление возможно только через истечение TTL (24 ч) или
-  рестарт Redis (состояние сбрасывается в `lobby`); рестарт сервера состояние сохраняет и
-  сам по себе не помогает.
+  `MAX_ROUND_PLAYERS = 6` играющих (дилер не считается). В начале раунда у каждого одна
+  рука: 6 × 2 + 2 = 14 карт уходит на раздачу. Лимиты рук: `MAX_TABLE_HANDS = 12` на столе
+  и `min(6, floor(12 / число игроков))` на игрока. Теоретический максимум split-раунда —
+  6 игроков по 2 руки: 14 карт раздачи + 6 split × 2 карты = 26, остаётся 26 карт резерва.
+  При 7+ подключённых не-дилерах сервер отвечает `ERR_BLACKJACK_TABLE_FULL`. Если резерв
+  всё же исчерпан (игроки долго добирают и сплитуют), вместо generic 1011 приходит
+  `ERR_BLACKJACK_DECK_EXHAUSTED`. Это защитный и редкий сценарий. После
+  `ERR_BLACKJACK_DECK_EXHAUSTED` раунд остаётся в `player_turns`, `start_round` недоступен,
+  а восстановление возможно только через истечение TTL (24 ч) или рестарт Redis (состояние
+  сбрасывается в `lobby`); рестарт сервера состояние сохраняет и сам по себе не помогает.
 - В раунд входят **все подключённые на момент старта не-дилеры** — участники комнаты.
   Порядок игроков — порядок вступления в комнату (`joinedAt` по возрастанию, при равенстве —
   `userId`). У каждого ставка 10, имя берётся из комнаты.
@@ -106,8 +114,9 @@ Mobile и другие игры вне scope.
   по две карты в открытую, дилеру — две карты, вторая закрыта. Фаза становится
   `player_turns`.
 - Игрок с естественным блэкджеком получает статус `blackjack` и не ходит.
-  `currentTurnUserId` — первый по порядку игрок со статусом `playing`. Если игроков со
-  статусом `playing` нет (например, у всех блэкджек), дилер сразу переходит к своему ходу:
+  `currentTurnUserId` — первый по порядку игрок с играющей рукой; `currentTurnHandIndex` —
+  индекс этой руки внутри `hands`. Если играющих рук нет (например, у всех блэкджек),
+  дилер сразу переходит к своему ходу:
   обязательный добор до 17, затем при soft 17 — `dealer_turn`, иначе `settled`. Банк дилера
   начисляется только в `settled` (§2.8).
 - Участник, подключившийся после старта, — наблюдатель: он видит состояние, но не входит в
@@ -118,23 +127,42 @@ Mobile и другие игры вне scope.
   отправитель является выбранным дилером → наличие подключённых не-дилеров → готовность
   всех подключённых не-дилеров → лимит играющих.
 
-### 2.5 Очередь и действия игрока
+### 2.5 Очередь, руки и действия игрока
 
-- `currentTurnUserId` — первый по порядку игрок со статусом `playing`. После каждого
-  действия ход переходит к следующему `playing`; когда таких нет, сервер раскрывает дилера,
-  делает обязательный добор до 17 и при soft 17 переходит в `dealer_turn`, иначе сразу
-  рассчитывает раунд.
-- `hit` — игрок получает одну карту:
+- У игрока после раздачи одна рука. `split` добавляет руку: обе новые руки вставляются на
+  место исходной в порядке «первая, вторая», каждая получает одну новую карту. Ход всегда
+  идёт по рукам: все руки одного игрока играются подряд, затем ход переходит к следующему
+  игроку в порядке комнаты.
+- `currentTurnUserId` и `currentTurnHandIndex` указывают на активную руку. После каждого
+  действия, если у текущей руки ещё `playing`, ход остаётся у неё; иначе берётся следующая
+  `playing`-рука этого игрока, затем следующий игрок. Когда таких рук нет, сервер
+  раскрывает дилера, делает обязательный добор до 17 и при soft 17 переходит в
+  `dealer_turn`, иначе сразу рассчитывает раунд.
+- `hit` — активная рука получает одну карту:
   - сумма > 21 → статус `bust`, ход завершается;
   - сумма = 21 → статус `stood` (это не блэкджек), ход завершается;
-  - иначе игрок остаётся `playing` и продолжает ход.
+  - иначе рука остаётся `playing` и продолжает ход.
 - `stand` — статус `stood`, ход завершается.
-- `double` разрешён только если у игрока ровно две карты, статус `playing` и это не
-  естественный блэкджек. Ставка становится 20, игрок получает ровно одну карту, после чего
-  автоматически завершает ход: статус `bust` при переборе, иначе `stood`.
-- Авто-stand: на 21 и на bust после `hit`/`double` игрок больше не действует.
-- Действовать может только игрок текущего раунда и только в свой ход. Наблюдатель или
-  игрок, ожидающий своей очереди, получает `ERR_BLACKJACK_NOT_YOUR_TURN`.
+- `double` разрешён только если у активной руки ровно две карты, статус `playing` и это не
+  естественный блэкджек. Ставка руки становится 20, рука получает ровно одну карту, после
+  чего автоматически завершает ход: статус `bust` при переборе, иначе `stood`. Double после
+  split разрешён.
+- `split` разрешён, если активная рука — это первые две карты равной стоимости и статус
+  `playing`. Обе новые руки получают по одной карте; их ставка равна ставке исходной руки.
+  Split не создаёт блэкджек: 21 на split-руке — `stood`, выплата 1:1.
+- Если расщепляются тузы (`A`+`A`), каждая новая рука получает ровно одну карту и сразу
+  становится `stood`; такие руки больше не ходят и не могут `double` или повторно
+  сплитоваться.
+- Ре-сплит разрешён: новая split-рука, снова получившая пару равной стоимости, может быть
+  расщеплена в пределах лимитов (для тузов — нет).
+- Лимиты: всего не более `MAX_TABLE_HANDS = 12` рук на столе; у игрока — не более
+  `min(6, floor(12 / число игроков раунда))` рук. При превышении сервер отвечает
+  `ERR_BLACKJACK_HAND_LIMIT_REACHED`, при попытке split без пары равной стоимости —
+  `ERR_BLACKJACK_SPLIT_NOT_ALLOWED`.
+- Авто-stand: на 21 и на bust после `hit`/`double` рука больше не действует.
+- Действовать может только игрок текущего раунда, только своей активной рукой и только в
+  свой ход. Наблюдатель или игрок, ожидающий своей очереди, получает
+  `ERR_BLACKJACK_NOT_YOUR_TURN`.
 
 ### 2.6 Дилер
 
@@ -194,7 +222,7 @@ Mobile и другие игры вне scope.
 - Новый дилер начинает с 0. Если пользователь уже был дилером раньше, он продолжает свой
   счёт, а не начинает заново.
 - После расчёта каждого раунда, который вёл дилер `D`, его банк увеличивается на
-  `-sum(player.net)` по всем играющим раунда. Если игроки в сумме выиграли 15, банк дилера
+  `-sum(net всех рук)` по всем играющим раунда. Если игроки в сумме выиграли 15, банк дилера
   уменьшается на 15; если проиграли 20 — увеличивается на 20; push не меняет банк.
   Отрицательный банк допустим.
 - Начисление происходит ровно один раз за раунд — при переходе в `settled`. Если у всех
@@ -209,25 +237,28 @@ Mobile и другие игры вне scope.
 
 ### 2.9 Расчёт раунда
 
-Расчёт выполняется один раз, когда дилер закончил, и переводит игру в `settled`:
+Расчёт выполняется один раз, когда дилер закончил, и переводит игру в `settled`. Каждая
+рука рассчитывается отдельно:
 
-1. Игрок с bust проигрывает свою ставку.
+1. Рука с bust проигрывает свою ставку.
 2. Если у дилера блэкджек:
-   - игрок с блэкджеком — `push`, `net = 0`;
+   - рука со статусом `blackjack` — `push`, `net = 0`;
    - остальные (не bust) проигрывают ставку.
-3. Иначе если у игрока блэкджек — `blackjack`, `net = +15` (3:2 от ставки 10).
-4. Иначе если дилер bust — игрок выигрывает 1:1 (`net = +bet`).
+3. Иначе если у руки статус `blackjack` (естественный блэкджек с раздачи) — `blackjack`,
+   `net = +15` (3:2 от ставки 10).
+4. Иначе если дилер bust — рука выигрывает 1:1 (`net = +bet`).
 5. Иначе сравниваются суммы: больше — победа (`+bet`), равно — `push` (`0`), меньше —
    поражение (`-bet`).
 
 После расчёта:
 
-- у каждого играющего заполнены `outcome` и `net`; до расчёта `outcome = null`, `net = 0`;
-- `scoreboard` обновляется на `net` для играющих; записи для новых играющих создаются на
-  старте раунда со счётом 0. Текущий дилер в `scoreboard` не добавляется;
-- банк дилера в `dealerScores` увеличивается на `-sum(player.net)` этого раунда ровно один
+- у каждой руки заполнены `outcome` и `net`; до расчёта `outcome = null`, `net = 0`;
+- `scoreboard` обновляется на сумму `net` всех рук игрока за раунд; записи для новых
+  играющих создаются на старте раунда со счётом 0. Текущий дилер в `scoreboard` не
+  добавляется;
+- банк дилера в `dealerScores` увеличивается на `-sum(net всех рук)` этого раунда ровно один
   раз (§2.8);
-- `phase = settled`, `currentTurnUserId = null`;
+- `phase = settled`, `currentTurnUserId = null`, `currentTurnHandIndex = null`;
 - в публичном состоянии дилера все карты, `hidden = false`, `total` — полная сумма;
 - из `settled` дилер может начать следующий раунд (если подключённые не-дилеры готовы);
   счёт и номер раунда сохраняются.
@@ -238,8 +269,9 @@ Mobile и другие игры вне scope.
   пользователя считаются одним подключённым игроком; disconnect обрабатывается по последнему
   сокету.
 - Если у игрока отключается последний сокет и сейчас его ход, сервер автоматически делает
-  `stand` за него и передаёт ход дальше.
-- Если ход доходит до игрока без активных сокетов, сервер также авто-стоит его без ожидания.
+  `stand` за его активную руку и передаёт ход следующей руке или игроку.
+- Если ход доходит до игрока без активных сокетов, сервер также авто-стоит его активную руку
+  без ожидания; оставшиеся руки этого игрока авто-стоятся по одной при переходе хода.
   Это правило действует и после рестарта сервера, когда presence пуст: при следующей
   проверке/подключении текущий отключённый игрок авто-стоится.
 - Авто-stand из-за отключения необратим: после переподключения игрок получает актуальный
@@ -256,8 +288,11 @@ Mobile и другие игры вне scope.
 
 ### 2.11 Порядок и scoreboard
 
-- Порядок `players` и очереди — порядок вступления в комнату (`joinedAt`, затем `userId`).
-- Scoreboard отсортирован по убыванию `score`, при равенстве — по `userId` по возрастанию.
+- Порядок `players` — порядок вступления в комнату (`joinedAt`, затем `userId`); руки
+  каждого игрока идут в порядке раздачи и split (новая рука вставляется сразу после
+  исходной). Очередь — тот же порядок игроков и рук.
+- Scoreboard отсортирован по убыванию `score`, при равенстве — по `userId` по возрастанию;
+  `score` игрока — сумма `net` всех его рук по всем раундам.
   Имена обновляются при участии в новом раунде.
 - Scoreboard играющих не включает текущего дилера: его запись (если пользователь играл
   раньше) остаётся в сохранённом состоянии, но в `GameView.scoreboard` не показывается.
@@ -298,8 +333,9 @@ Mobile и другие игры вне scope.
 зрителя, в нём нет. Колода, закрытая карта дилера и служебные данные в `GameView` не
 попадают.
 
-Пример `player_turns` (Алиса уже имеет блэкджек и пропускает ход, ход Боба; Карол выбрана
-дилером и её рука ведётся сервером, банк после первого раунда — −15):
+Пример `player_turns` (Алиса уже имеет блэкджек и пропускает ход; Боб расщепил пару и
+играет вторую руку — `currentTurnHandIndex = 1`; Карол выбрана дилером и её рука ведётся
+сервером, банк после первого раунда — −15):
 
 ```json
 {
@@ -310,28 +346,47 @@ Mobile и другие игры вне scope.
     {
       "userId": "0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d",
       "name": "Alice",
-      "cards": [
-        { "suit": "hearts", "rank": "A" },
-        { "suit": "spades", "rank": "K" }
-      ],
-      "total": 21,
-      "bet": 10,
-      "status": "blackjack",
-      "outcome": null,
-      "net": 0
+      "hands": [
+        {
+          "cards": [
+            { "suit": "hearts", "rank": "A" },
+            { "suit": "spades", "rank": "K" }
+          ],
+          "total": 21,
+          "bet": 10,
+          "status": "blackjack",
+          "outcome": null,
+          "net": 0
+        }
+      ]
     },
     {
       "userId": "7c1e2d3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
       "name": "Bob",
-      "cards": [
-        { "suit": "diamonds", "rank": "9" },
-        { "suit": "clubs", "rank": "7" }
-      ],
-      "total": 16,
-      "bet": 10,
-      "status": "playing",
-      "outcome": null,
-      "net": 0
+      "hands": [
+        {
+          "cards": [
+            { "suit": "diamonds", "rank": "9" },
+            { "suit": "clubs", "rank": "7" }
+          ],
+          "total": 16,
+          "bet": 10,
+          "status": "stood",
+          "outcome": null,
+          "net": 0
+        },
+        {
+          "cards": [
+            { "suit": "hearts", "rank": "9" },
+            { "suit": "spades", "rank": "5" }
+          ],
+          "total": 14,
+          "bet": 10,
+          "status": "playing",
+          "outcome": null,
+          "net": 0
+        }
+      ]
     }
   ],
   "dealerPlayer": {
@@ -346,6 +401,7 @@ Mobile и другие игры вне scope.
   },
   "dealerCanDraw": false,
   "currentTurnUserId": "7c1e2d3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
+  "currentTurnHandIndex": 1,
   "scoreboard": [
     {
       "userId": "0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d",
@@ -367,9 +423,12 @@ Mobile и другие игры вне scope.
     "doubleBet": 20,
     "dealerStandsOn": 17,
     "blackjackPayout": { "numerator": 3, "denominator": 2 },
-    "splitAllowed": false,
+    "splitAllowed": true,
     "insuranceAllowed": false,
-    "surrenderAllowed": false
+    "surrenderAllowed": false,
+    "maxPlayers": 6,
+    "maxHandsPerTable": 12,
+    "maxHandsPerPlayer": 6
   }
 }
 ```
@@ -386,6 +445,7 @@ Mobile и другие игры вне scope.
 | `dealer` | `DealerState` | Открытые карты дилера; в `player_turns` без закрытой, в `dealer_turn`/`settled` полностью |
 | `dealerCanDraw` | `boolean` | `true` только в `dealer_turn`: дилер может добрать одну карту или сказать «Хватит» |
 | `currentTurnUserId` | `string \| null` | Чей ход; `null` в `lobby`, `dealer_turn` и `settled` |
+| `currentTurnHandIndex` | `number \| null` | Индекс активной руки в `currentTurnUserId.hands`; `null` вне хода |
 | `scoreboard` | `ScoreboardEntry[]` | Накопленный счёт играющих, отсортирован по убыванию; без текущего дилера |
 | `readyUserIds` | `string[]` | Участники, отметившие готовность к следующему раунду; в порядке членства в комнате |
 | `rules` | `GameRules` | Правила MVP, одинаковые для всех |
@@ -393,8 +453,8 @@ Mobile и другие игры вне scope.
 `dealerPlayer` всегда присутствует в ответах сервера: `null` в свежем `lobby` или выбранный
 дилер с банком. `readyUserIds` всегда присутствует и может быть пустым; флаг дилера в нём
 справочный и для старта не требуется. В `dealer_turn` `dealer.hidden` равен `false`, карты
-дилера приходят полностью, `dealerCanDraw` равен `true`, а `currentTurnUserId` остаётся
-`null`.
+дилера приходят полностью, `dealerCanDraw` равен `true`, а `currentTurnUserId` и
+`currentTurnHandIndex` остаются `null`.
 
 ### 3.2 `Card`
 
@@ -405,18 +465,26 @@ interface Card {
 }
 ```
 
-### 3.3 `PlayerState`
+### 3.3 `PlayerState` и `HandState`
+
+`PlayerState` — игрок и его руки; дилер в `players` не входит.
 
 | Поле | Тип | Описание |
 |---|---|---|
 | `userId` | `string` | Пользователь |
 | `name` | `string` | Имя из комнаты на момент старта раунда |
-| `cards` | `Card[]` | Все карты игрока, всегда открыты |
+| `hands` | `HandState[]` | Руки в порядке раздачи/split; минимум одна в раунде |
+
+`HandState` — одна рука, всегда открытая:
+
+| Поле | Тип | Описание |
+|---|---|---|
+| `cards` | `Card[]` | Все карты руки |
 | `total` | `number` | Сумма руки с оптимальным тузом |
-| `bet` | `number` | Текущая ставка: 10 или 20 после double |
+| `bet` | `number` | Текущая ставка руки: 10 или 20 после double |
 | `status` | `PlayerStatus` | `playing` \| `stood` \| `bust` \| `blackjack` |
 | `outcome` | `HandOutcome \| null` | `win` \| `lose` \| `push` \| `blackjack`; `null` до расчёта |
-| `net` | `number` | Изменение score за раунд; `0` до расчёта |
+| `net` | `number` | Изменение score за эту руку; `0` до расчёта |
 
 ### 3.4 `DealerState`
 
@@ -447,14 +515,18 @@ interface GameRules {
   doubleBet: 20;
   dealerStandsOn: 17;
   blackjackPayout: { numerator: 3; denominator: 2 };
-  splitAllowed: false;
+  splitAllowed: true;
   insuranceAllowed: false;
   surrenderAllowed: false;
+  maxPlayers: 6; // MAX_ROUND_PLAYERS
+  maxHandsPerTable: 12; // MAX_TABLE_HANDS
+  maxHandsPerPlayer: 6; // MAX_HANDS_PER_PLAYER, верхняя граница
 }
 ```
 
-В `player_turns` и `settled` `outcome`/`net` заполняются только после расчёта; до него
-`outcome = null` и `net = 0`. Колода, токены, идентификаторы сокетов и признак подключения
+В `player_turns` и `settled` `outcome`/`net` каждой руки заполняются только после расчёта;
+до него `outcome = null` и `net = 0`. Фактический лимит рук на игрока равен
+`min(maxHandsPerPlayer, floor(maxHandsPerTable / число игроков))`. Колода, токены, идентификаторы сокетов и признак подключения
 в `GameView` не входят — подключение отображается клиентом по состоянию сокета, а не по
 игровому состоянию.
 
@@ -464,7 +536,7 @@ interface GameRules {
 |---|---|---|
 | `userId` | `string` (uuid) | Выбранный дилер — участник комнаты |
 | `name` | `string` | Имя из комнаты на момент выбора |
-| `score` | `number` | Банк дилера: сумма `-sum(player.net)` по его раундам; `0` в начале |
+| `score` | `number` | Банк дилера: сумма `-sum(net всех рук)` по его раундам; `0` в начале |
 
 ```ts
 interface DealerPlayerView {
@@ -499,28 +571,47 @@ interface DealerPlayerView {
     {
       "userId": "0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d",
       "name": "Alice",
-      "cards": [
-        { "suit": "hearts", "rank": "A" },
-        { "suit": "spades", "rank": "K" }
-      ],
-      "total": 21,
-      "bet": 10,
-      "status": "blackjack",
-      "outcome": null,
-      "net": 0
+      "hands": [
+        {
+          "cards": [
+            { "suit": "hearts", "rank": "A" },
+            { "suit": "spades", "rank": "K" }
+          ],
+          "total": 21,
+          "bet": 10,
+          "status": "blackjack",
+          "outcome": null,
+          "net": 0
+        }
+      ]
     },
     {
       "userId": "7c1e2d3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
       "name": "Bob",
-      "cards": [
-        { "suit": "diamonds", "rank": "9" },
-        { "suit": "clubs", "rank": "7" }
-      ],
-      "total": 16,
-      "bet": 10,
-      "status": "playing",
-      "outcome": null,
-      "net": 0
+      "hands": [
+        {
+          "cards": [
+            { "suit": "diamonds", "rank": "9" },
+            { "suit": "clubs", "rank": "7" }
+          ],
+          "total": 16,
+          "bet": 10,
+          "status": "stood",
+          "outcome": null,
+          "net": 0
+        },
+        {
+          "cards": [
+            { "suit": "hearts", "rank": "9" },
+            { "suit": "spades", "rank": "5" }
+          ],
+          "total": 14,
+          "bet": 10,
+          "status": "playing",
+          "outcome": null,
+          "net": 0
+        }
+      ]
     }
   ],
   "dealerPlayer": {
@@ -541,6 +632,7 @@ interface DealerPlayerView {
     "total": 16
   },
   "currentTurnUserId": "7c1e2d3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
+  "currentTurnHandIndex": 1,
   "scoreboard": [
     {
       "userId": "0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d",
@@ -562,9 +654,12 @@ interface DealerPlayerView {
     "doubleBet": 20,
     "dealerStandsOn": 17,
     "blackjackPayout": { "numerator": 3, "denominator": 2 },
-    "splitAllowed": false,
+    "splitAllowed": true,
     "insuranceAllowed": false,
-    "surrenderAllowed": false
+    "surrenderAllowed": false,
+    "maxPlayers": 6,
+    "maxHandsPerTable": 12,
+    "maxHandsPerPlayer": 6
   }
 }
 ```
@@ -579,19 +674,23 @@ interface DealerPlayerView {
 - Сериализация — обычный `JSON.stringify`/`JSON.parse`; в состоянии только строки, числа,
   boolean, массивы и объекты, без `Date`, `Map` и функций. Timestamps в состояние не входят.
 - Запись выполняется после каждого изменения: выбор дилера (`set_dealer`), готовность
-  (`set_ready`), старт раунда, `hit`/`stand`/`double`, авто-stand из-за отключения, расчёт
-  раунда. Read-modify-write одной комнаты сериализуется внутрипроцессным per-room lock,
+  (`set_ready`), старт раунда, `hit`/`stand`/`double`/`split`, авто-stand из-за отключения,
+  расчёт раунда. Read-modify-write одной комнаты сериализуется внутрипроцессным per-room lock,
   поэтому два действия не теряют обновления.
 - При отсутствии ключа игра начинается с `lobby`: `round = 0`, пустые руки и scoreboard,
   `dealerPlayer = null`, `dealerScores = []`, `readyUserIds = []`. Чтение состояния не
   создаёт ключ; первая запись появляется при `set_dealer`, `set_ready` или старте раунда.
-- Повреждённое значение, включая вложенные карты, игроков, дилера, `dealerPlayer`,
-  `dealerScores`, `readyUserIds`, scoreboard и rules, считается отсутствующим: ошибка
-  пишется в лог (без токенов), игра начинается с lobby, следующая запись перезаписывает ключ.
+- Повреждённое значение, включая вложенные карты, руки (`hands`), игроков, дилера,
+  `dealerPlayer`, `dealerScores`, `readyUserIds`, scoreboard и rules, считается
+  отсутствующим: ошибка пишется в лог (без токенов), игра начинается с lobby, следующая
+  запись перезаписывает ключ.
 - Снимок, записанный сервером до появления выбора дилера, не содержит `dealerPlayer` и
   `dealerScores`. Снимок, записанный до появления готовности, не содержит `readyUserIds`.
-  Оба читаются нормализованными (`dealerPlayer = null`, `dealerScores = []`,
-  `readyUserIds = []`) и повреждёнными не считаются; следующая запись добавляет поля.
+  Снимок, записанный до появления рук/split, хранит плоские `cards/total/bet/status/...` и
+  `splitAllowed: false` без лимитов. Все такие снимки читаются нормализованными: плоская
+  рука оборачивается в `hands: [hand]`, `currentTurnHandIndex` получает 0 при активном
+  ходе, старые rules заменяются текущими. Повреждёнными они не считаются; следующая запись
+  сохраняет новую форму.
 - В Redis хранится только игровое состояние. Токены, сессии, recovery-коды и другие
   секреты туда не попадают.
 
@@ -657,6 +756,7 @@ interface DealerPlayerView {
 | `hit` | `{}` | Свой ход в `player_turns` |
 | `stand` | `{}` | Свой ход в `player_turns` |
 | `double` | `{}` | Свой ход, ровно две карты, не блэкджек |
+| `split` | `{}` | Свой ход, первые две карты равной стоимости, есть свободный лимит рук |
 | `dealer_hit` | `{}` | `dealer_turn`, выбранный дилер добирает ровно одну карту |
 | `dealer_stand` | `{}` | `dealer_turn`, выбранный дилер отказывается от добора |
 
@@ -670,6 +770,7 @@ interface DealerPlayerView {
 { "event": "hit", "data": {} }
 { "event": "stand", "data": {} }
 { "event": "double", "data": {} }
+{ "event": "split", "data": {} }
 { "event": "dealer_hit", "data": {} }
 { "event": "dealer_stand", "data": {} }
 ```
@@ -679,7 +780,9 @@ interface DealerPlayerView {
 объект, отсутствует или `userId` не uuid) → `ERR_BLACKJACK_INVALID_ACTION`. Ошибки не меняют
 состояние. Порядок проверок:
 
-- для игрового действия: фаза → очередь → правило double;
+- для игрового действия: фаза → очередь → статус активной руки `playing` →
+  правило double (`DOUBLE_NOT_ALLOWED`) или split (`SPLIT_NOT_ALLOWED` /
+  `HAND_LIMIT_REACHED`);
 - для `dealer_hit`/`dealer_stand`: `dealer_turn` (`WRONG_PHASE`) → актор является выбранным
   дилером (`NOT_YOUR_TURN`); `dealer_hit` дополнительно требует `dealerCanDraw`;
 - для `set_dealer`: фаза (`WRONG_PHASE`) → владелец комнаты (`DEALER_FORBIDDEN`) → участник
@@ -687,7 +790,7 @@ interface DealerPlayerView {
 - для `set_ready`: валидность payload (`INVALID_ACTION`) → фаза (`WRONG_PHASE`);
 - для `start_round`: фаза (`WRONG_PHASE`) → выбранный дилер (`DEALER_REQUIRED`) → отправитель
   является дилером (`NOT_DEALER`) → наличие подключённых не-дилеров (`NO_PLAYERS`) →
-  готовность всех подключённых не-дилеров (`PLAYERS_NOT_READY`) → лимит 12 играющих
+  готовность всех подключённых не-дилеров (`PLAYERS_NOT_READY`) → лимит 6 играющих
   (`TABLE_FULL`).
 
 ### 5.3 Кадры сервер → клиент
@@ -702,7 +805,7 @@ interface DealerPlayerView {
 
 ```json
 { "type": "auth_ok", "data": { "userId": "<uuid>" } }
-{ "type": "state", "data": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "scoreboard": [], "readyUserIds": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
+{ "type": "state", "data": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "currentTurnHandIndex": null, "scoreboard": [], "readyUserIds": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": true, "insuranceAllowed": false, "surrenderAllowed": false, "maxPlayers": 6, "maxHandsPerTable": 12, "maxHandsPerPlayer": 6 } } }
 { "type": "error", "data": { "code": "ERR_BLACKJACK_WRONG_PHASE", "message": "Round is already in progress" } }
 ```
 
@@ -729,7 +832,7 @@ interface DealerPlayerView {
 Успех — `200`:
 
 ```json
-{ "game": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "scoreboard": [], "readyUserIds": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
+{ "game": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "currentTurnHandIndex": null, "scoreboard": [], "readyUserIds": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": true, "insuranceAllowed": false, "surrenderAllowed": false, "maxPlayers": 6, "maxHandsPerTable": 12, "maxHandsPerPlayer": 6 } } }
 ```
 
 - Ответ содержит те же поля `GameView`, что и `state`-кадр, включая `dealerPlayer`
@@ -754,17 +857,19 @@ interface DealerPlayerView {
 | Код | Где | Когда |
 |---|---|---|
 | `ERR_BLACKJACK_NOT_BLACKJACK` | WS auth, HTTP `409` | Операция над комнатой другой игры |
-| `ERR_BLACKJACK_WRONG_PHASE` | WS | `start_round`/`set_dealer`/`set_ready` в `player_turns` или `dealer_turn`; `hit`/`stand`/`double` не в `player_turns`; `dealer_hit`/`dealer_stand` не в `dealer_turn` |
+| `ERR_BLACKJACK_WRONG_PHASE` | WS | `start_round`/`set_dealer`/`set_ready` в `player_turns` или `dealer_turn`; `hit`/`stand`/`double`/`split` не в `player_turns`; `dealer_hit`/`dealer_stand` не в `dealer_turn` |
 | `ERR_BLACKJACK_NOT_YOUR_TURN` | WS | Ход не принадлежит игроку (включая наблюдателя); `dealer_hit`/`dealer_stand` отправил не выбранный дилер |
 | `ERR_BLACKJACK_INVALID_ACTION` | WS | Невалидный `data`, повторный `auth`, не-`auth` до авторизации, `dealer_hit` без soft 17 |
 | `ERR_BLACKJACK_DOUBLE_NOT_ALLOWED` | WS | `double` не на первых двух картах, на блэкджеке или не в статусе `playing` |
+| `ERR_BLACKJACK_SPLIT_NOT_ALLOWED` | WS | `split` не на первых двух картах, при разной стоимости карт или не в статусе `playing` |
+| `ERR_BLACKJACK_HAND_LIMIT_REACHED` | WS | `split` превысил лимит 12 рук на столе или лимит рук на игрока (`min(6, floor(12 / число игроков))`) |
 | `ERR_BLACKJACK_DEALER_REQUIRED` | WS | `start_round` без выбранного дилера или выбранный дилер больше не участник комнаты |
 | `ERR_BLACKJACK_DEALER_FORBIDDEN` | WS | `set_dealer` от пользователя, который не владелец комнаты |
 | `ERR_BLACKJACK_INVALID_DEALER` | WS | `set_dealer` с `userId`, которого нет среди участников комнаты |
 | `ERR_BLACKJACK_NOT_DEALER` | WS | `start_round` отправил не выбранный дилер |
 | `ERR_BLACKJACK_PLAYERS_NOT_READY` | WS | `start_round`, когда хотя бы один подключённый не-дилер не готов |
 | `ERR_BLACKJACK_NO_PLAYERS` | WS | `start_round` без подключённых не-дилеров |
-| `ERR_BLACKJACK_TABLE_FULL` | WS | `start_round` при более чем 12 подключённых играющих (дилер не считается) |
+| `ERR_BLACKJACK_TABLE_FULL` | WS | `start_round` при более чем 6 подключённых играющих (дилер не считается) |
 | `ERR_BLACKJACK_DECK_EXHAUSTED` | WS | Очередной draw требует карту, но резерв колоды исчерпан |
 | `ERR_BLACKJACK_UNKNOWN_EVENT` | WS | Неизвестный `event` или невалидный JSON после авторизации |
 | `ERR_UNAUTHORIZED` | WS auth, HTTP `401` | Невалидный или отсутствующий токен |
@@ -773,14 +878,16 @@ interface DealerPlayerView {
 Приоритет проверок: авторизация → известность события → валидность payload → фаза
 (`WRONG_PHASE`) → специфичная проверка события:
 
-- игровое действие: очередь (`NOT_YOUR_TURN`) → правило double (`DOUBLE_NOT_ALLOWED`);
+- игровое действие: очередь (`NOT_YOUR_TURN`) → статус `playing` (`INVALID_ACTION`) →
+  правило double (`DOUBLE_NOT_ALLOWED`) или split (`SPLIT_NOT_ALLOWED` /
+  `HAND_LIMIT_REACHED`);
 - `dealer_hit`/`dealer_stand`: актор — выбранный дилер (`NOT_YOUR_TURN`) → `dealer_hit`
   дополнительно требует soft 17 (`INVALID_ACTION`);
 - `set_dealer`: владелец (`DEALER_FORBIDDEN`) → участник комнаты (`INVALID_DEALER`);
 - `set_ready`: валидность payload (`INVALID_ACTION`) → фаза (`WRONG_PHASE`);
 - `start_round`: выбранный дилер (`DEALER_REQUIRED`) → отправитель является дилером
   (`NOT_DEALER`) → подключённые не-дилеры (`NO_PLAYERS`) → готовность всех подключённых
-  не-дилеров (`PLAYERS_NOT_READY`) → лимит 12 играющих (`TABLE_FULL`).
+  не-дилеров (`PLAYERS_NOT_READY`) → лимит 6 играющих (`TABLE_FULL`).
 
 ## 8. Ограничения и вне scope
 
@@ -788,7 +895,7 @@ interface DealerPlayerView {
 - Mobile вне scope; стол делается только в web.
 - Нет баланса, депозитов и денежных операций — только scoreboard играющих и отдельный банк
   дилера (`dealerScores`) в состоянии игры.
-- Нет split, insurance, surrender, нескольких колод, side bets и «подглядывания» дилера.
+- Нет insurance, surrender, нескольких колод, side bets и «подглядывания» дилера.
 - Дилер — только участник комнаты; выбирает его только владелец и только в `lobby`/`settled`.
   Дилер не ставит и не играет как игрок; сервер ведёт руку до 17, а на soft 17 дилер-игрок
   может добрать ровно одну карту или сказать «Хватит». Только дилер может начать раунд, и
@@ -796,15 +903,18 @@ interface DealerPlayerView {
   `dealer_turn` автоматически завершается `stand`; онлайн-дилер ждёт без таймаута. Смена
   дилера в `settled` возвращает просмотр раунда в `lobby` (номер раунда, scoreboard и банки
   сохраняются).
-- За столом максимум 12 играющих, дилер не считается: 12 × 2 + 2 = 26 карт на раздачу и
-  26 карт резерва; при 13+ подключённых не-дилерах — `ERR_BLACKJACK_TABLE_FULL`, при
-  исчерпании резерва — `ERR_BLACKJACK_DECK_EXHAUSTED`. Исчерпание резерва — защитный редкий
-  сценарий; раунд после ошибки остаётся в `player_turns`, `start_round` недоступен,
+- За столом максимум 6 играющих, дилер не считается; в начале раунда у каждого одна рука
+  (6 × 2 + 2 = 14 карт). Всего на столе не больше 12 рук; лимит на игрока —
+  `min(6, floor(12 / число игроков))`. Теоретический максимум split-раунда — 26 карт
+  раздачи/split и 26 карт резерва. При 7+ подключённых не-дилерах —
+  `ERR_BLACKJACK_TABLE_FULL`; при превышении лимита рук — `ERR_BLACKJACK_HAND_LIMIT_REACHED`;
+  при исчерпании резерва — `ERR_BLACKJACK_DECK_EXHAUSTED`. Исчерпание резерва — защитный
+  редкий сценарий; раунд после ошибки остаётся в `player_turns`, `start_round` недоступен,
   восстановление — только TTL/рестарт Redis.
 - Scoreboard и `dealerScores` не пишутся в PostgreSQL и живут не дольше TTL состояния
   (24 часа с последней записи).
 - Нет grace-периода на переподключение: отключение играющего в свой ход сразу авто-стоит
-  его; отключение дилера в `dealer_turn` сразу авто-стоит дилера. Для онлайн-дилера нет
+  его активную руку (остальные руки — при переходе хода); отключение дилера в `dealer_turn` сразу авто-стоит дилера. Для онлайн-дилера нет
   таймаута решения.
 - Наблюдатели не могут действовать в текущем раунде; из `settled` они могут отметить
   готовность к следующему раунду, но начать его может только дилер.
@@ -825,7 +935,9 @@ interface DealerPlayerView {
 |---|---|
 | `BET` | `10` |
 | `DEALER_STANDS_ON` | `17` |
-| `MAX_ROUND_PLAYERS` | `12` (только играющие; дилер не считается) |
+| `MAX_ROUND_PLAYERS` | `6` (только играющие; дилер не считается) |
+| `MAX_TABLE_HANDS` | `12` (все руки играющих; рука дилера не считается) |
+| `MAX_HANDS_PER_PLAYER` | `6` (абсолютный потолок; фактический лимит зависит от числа игроков) |
 | `GAME_STATE_TTL_SECONDS` | `86400` |
 | `GAME_STATE_KEY_PREFIX` | `"cg:blackjack:game:"` |
 | `BLACKJACK_WS_PATH` | `"/api/v1/blackjack/ws"` |
@@ -833,8 +945,8 @@ interface DealerPlayerView {
 | `AUTH_FAILED_CLOSE_CODE` | `4401` |
 | `SUITS`, `RANKS` | Масти и ранги колоды |
 
-Типы: `Suit`, `Rank`, `Card`, `Phase`, `PlayerStatus`, `HandOutcome`, `PlayerState`,
-`DealerState`, `ScoreboardEntry`, `DealerPlayer`, `DealerScoreEntry`, `DealerPlayerView`,
+Типы: `Suit`, `Rank`, `Card`, `Phase`, `PlayerStatus`, `HandOutcome`, `HandState`,
+`PlayerState`, `DealerState`, `ScoreboardEntry`, `DealerPlayer`, `DealerScoreEntry`, `DealerPlayerView`,
 `GameRules`, `GameView`, `DealerHand`, `GameState`, `BlackjackAction`, `ClientEvent`,
 `SetDealerClientEvent`, `SetReadyClientEvent`, `ServerEvent`, `ErrorCode`, `BlackjackResult`.
 

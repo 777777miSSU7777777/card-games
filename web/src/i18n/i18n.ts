@@ -113,6 +113,10 @@ export function translateError(locale: Locale, error: ErrorDescriptor): string {
       return translate(locale, 'errors.blackjack.invalidAction');
     case 'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED':
       return translate(locale, 'errors.blackjack.doubleNotAllowed');
+    case 'ERR_BLACKJACK_SPLIT_NOT_ALLOWED':
+      return translate(locale, 'errors.blackjack.splitNotAllowed');
+    case 'ERR_BLACKJACK_HAND_LIMIT_REACHED':
+      return translate(locale, 'errors.blackjack.handLimitReached');
     case 'ERR_BLACKJACK_DEALER_REQUIRED':
       return translate(locale, 'errors.blackjack.dealerRequired');
     case 'ERR_BLACKJACK_DEALER_FORBIDDEN':

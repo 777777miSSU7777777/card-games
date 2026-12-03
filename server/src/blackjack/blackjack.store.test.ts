@@ -56,15 +56,19 @@ function makeState(): GameState {
       {
         userId: 'user-1',
         name: 'Alice',
-        cards: [
-          { suit: 'hearts', rank: 'A' },
-          { suit: 'spades', rank: 'K' },
+        hands: [
+          {
+            cards: [
+              { suit: 'hearts', rank: 'A' },
+              { suit: 'spades', rank: 'K' },
+            ],
+            total: 21,
+            bet: 10,
+            status: 'blackjack',
+            outcome: null,
+            net: 0,
+          },
         ],
-        total: 21,
-        bet: 10,
-        status: 'blackjack',
-        outcome: null,
-        net: 0,
       },
     ],
     dealerPlayer: { userId: 'user-2', name: 'Dana' },
@@ -77,6 +81,7 @@ function makeState(): GameState {
       total: 16,
     },
     currentTurnUserId: 'user-1',
+    currentTurnHandIndex: 0,
     scoreboard: [{ userId: 'user-1', name: 'Alice', score: 0 }],
     readyUserIds: ['user-1'],
     rules: BLACKJACK_RULES,
@@ -143,6 +148,61 @@ test('RedisGameStore normalizes a legacy snapshot without dealer and readiness f
   assert.equal(warnings.length, 0);
 });
 
+test('RedisGameStore wraps a pre-split single-hand player and upgrades old rules', async () => {
+  const redis = new FakeRedis();
+  const warnings: WarnCall[] = [];
+  const store = new RedisGameStore(redis as unknown as Redis, makeLogger(warnings));
+  const legacy: Record<string, unknown> = {
+    ...makeState(),
+    players: [
+      {
+        userId: 'user-1',
+        name: 'Alice',
+        cards: [
+          { suit: 'hearts', rank: 'A' },
+          { suit: 'spades', rank: 'K' },
+        ],
+        total: 21,
+        bet: 10,
+        status: 'blackjack',
+        outcome: null,
+        net: 0,
+      },
+    ],
+    rules: {
+      bet: 10,
+      doubleBet: 20,
+      dealerStandsOn: 17,
+      blackjackPayout: { numerator: 3, denominator: 2 },
+      splitAllowed: false,
+      insuranceAllowed: false,
+      surrenderAllowed: false,
+    },
+  };
+  delete legacy.currentTurnHandIndex;
+
+  redis.values.set(gameStateKey(ROOM_ID), JSON.stringify(legacy));
+
+  const loaded = await store.load(ROOM_ID);
+  assert.ok(loaded);
+  assert.equal(warnings.length, 0);
+  assert.deepEqual(loaded.players[0]?.hands, [
+    {
+      cards: [
+        { suit: 'hearts', rank: 'A' },
+        { suit: 'spades', rank: 'K' },
+      ],
+      total: 21,
+      bet: 10,
+      status: 'blackjack',
+      outcome: null,
+      net: 0,
+    },
+  ]);
+  assert.equal(loaded.currentTurnHandIndex, 0);
+  assert.deepEqual(loaded.rules, BLACKJACK_RULES);
+});
+
 test('RedisGameStore ignores corrupt JSON, malformed states, and a different room id', async () => {
   const redis = new FakeRedis();
   const warnings: WarnCall[] = [];
@@ -171,21 +231,31 @@ test('RedisGameStore rejects nested corruption in players, cards, dealer, scoreb
   const valid = makeState();
   const player = valid.players[0];
   assert.ok(player);
-  const card = player.cards[0];
+  const hand = player.hands[0];
+  assert.ok(hand);
+  const card = hand.cards[0];
   assert.ok(card);
 
   const corruptions: readonly unknown[] = [
     { ...valid, players: [null] },
-    { ...valid, players: [{ ...player, cards: 'not-an-array' }] },
+    { ...valid, players: [{ ...player, hands: 'not-an-array' }] },
+    { ...valid, players: [{ ...player, hands: [] }] },
     {
       ...valid,
-      players: [{ ...player, cards: [{ ...card, suit: 'stars' }] }],
+      players: [{ ...player, hands: [{ ...hand, cards: 'not-an-array' }] }],
     },
     {
       ...valid,
-      players: [{ ...player, cards: [{ ...card, rank: '1' }] }],
+      players: [{ ...player, hands: [{ ...hand, cards: [{ ...card, suit: 'stars' }] }] }],
     },
-    { ...valid, players: [{ ...player, total: 20 }] },
+    {
+      ...valid,
+      players: [{ ...player, hands: [{ ...hand, cards: [{ ...card, rank: '1' }] }] }],
+    },
+    { ...valid, players: [{ ...player, hands: [{ ...hand, total: 20 }] }] },
+    { ...valid, players: [{ ...player, hands: [{ ...hand, bet: 0 }] }] },
+    { ...valid, currentTurnHandIndex: 2 },
+    { ...valid, currentTurnHandIndex: null },
     { ...valid, dealer: { cards: 'not-an-array', total: 16 } },
     { ...valid, dealer: { cards: valid.dealer.cards, total: 15 } },
     { ...valid, dealerPlayer: 'Dana' },
@@ -198,7 +268,8 @@ test('RedisGameStore rejects nested corruption in players, cards, dealer, scoreb
     { ...valid, readyUserIds: 'not-an-array' },
     { ...valid, readyUserIds: [null] },
     { ...valid, readyUserIds: [42] },
-    { ...valid, rules: { ...valid.rules, splitAllowed: true } },
+    { ...valid, rules: { ...valid.rules, maxPlayers: 0 } },
+    { ...valid, rules: { ...valid.rules, splitAllowed: null } },
     { ...valid, rules: null },
     { ...valid, roomId: '0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d' },
   ];

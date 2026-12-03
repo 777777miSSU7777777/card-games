@@ -265,7 +265,8 @@ export class BlackjackService {
       }
 
       const player = current.players.find((candidate) => candidate.userId === userId);
-      if (player?.status !== 'playing') {
+      const hand = player?.hands[current.currentTurnHandIndex ?? 0];
+      if (hand?.status !== 'playing') {
         return null;
       }
 
@@ -348,6 +349,7 @@ export function createLobbyState(roomId: string): GameState {
     dealerScores: [],
     dealer: { cards: [], total: 0 },
     currentTurnUserId: null,
+    currentTurnHandIndex: null,
     scoreboard: [],
     readyUserIds: [],
     rules: BLACKJACK_RULES,
@@ -364,6 +366,7 @@ function resetToLobby(state: GameState, dealerPlayer: DealerPlayer): GameState {
     dealerPlayer,
     dealer: { cards: [], total: 0 },
     currentTurnUserId: null,
+    currentTurnHandIndex: null,
   };
 }
 
@@ -422,8 +425,9 @@ function ensureScoreboard(
  * Applies the settlement to the playing scoreboard and to the dealer bank when the engine has
  * just moved the state to `settled`. Both `dealRound` and `applyAction` can settle
  * immediately, so the deltas come from `state.players` rather than from a separate
- * `finishRound` return value. The dealer bank grows by `-sum(player.net)` exactly once per
- * settled round; the dealer is never added to the playing scoreboard.
+ * `finishRound` return value. Every hand is summed; the scoreboard gets the player's total net
+ * and the dealer bank grows by `-sum(net of all hands)` exactly once per settled round. The
+ * dealer is never added to the playing scoreboard.
  */
 function applySettlement(state: GameState): GameState {
   if (state.phase !== 'settled') {
@@ -434,25 +438,25 @@ function applySettlement(state: GameState): GameState {
   for (const entry of state.scoreboard) {
     entries.set(entry.userId, { ...entry });
   }
+  let playersNet = 0;
   for (const player of state.players) {
-    if (player.outcome === null) {
+    const settledHands = player.hands.filter((hand) => hand.outcome !== null);
+    if (settledHands.length === 0) {
       continue;
     }
+    const net = settledHands.reduce((sum, hand) => sum + hand.net, 0);
+    playersNet += net;
     const existing = entries.get(player.userId);
     entries.set(player.userId, {
       userId: player.userId,
       name: player.name,
-      score: (existing?.score ?? 0) + player.net,
+      score: (existing?.score ?? 0) + net,
     });
   }
 
   const dealer = state.dealerPlayer;
   let dealerScores = state.dealerScores;
   if (dealer) {
-    const playersNet = state.players.reduce(
-      (sum, player) => (player.outcome === null ? sum : sum + player.net),
-      0,
-    );
     dealerScores = addDealerDelta(state.dealerScores, dealer.userId, -playersNet);
   }
 

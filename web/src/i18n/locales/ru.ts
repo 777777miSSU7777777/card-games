@@ -120,6 +120,11 @@ export const ru = {
   'blackjack.bet': 'Ставка: {{bet}}',
   'blackjack.cards.dealer': 'Карты дилера',
   'blackjack.cards.player': 'Карты игрока {{name}}',
+  'blackjack.cards.playerHand': 'Карты {{name}}, рука {{index}}',
+  'blackjack.hand.label': 'Рука {{index}} из {{total}}',
+  'blackjack.hands.count': 'Рук: {{count}}',
+  'blackjack.limits': 'До {{players}} игроков и {{hands}} рук на столе.',
+  'blackjack.handLimit': 'При таком составе у игрока может быть до {{limit}} рук.',
   'blackjack.card.aria': '{{rank}}, {{suit}}',
   'blackjack.card.back': 'Закрытая карта',
   'blackjack.suit.clubs': 'трефы',
@@ -155,6 +160,7 @@ export const ru = {
   'blackjack.action.hit': 'Взять',
   'blackjack.action.stand': 'Хватит',
   'blackjack.action.double': 'Удвоить',
+  'blackjack.action.split': 'Разделить',
   'blackjack.action.dealerHit': 'Добрать',
   'blackjack.action.dealerStand': 'Хватит',
   'blackjack.error.dismiss': 'Скрыть сообщение',
@@ -183,6 +189,10 @@ export const ru = {
   'errors.blackjack.notYourTurn': 'Сейчас не ваш ход.',
   'errors.blackjack.invalidAction': 'Некорректное действие. Попробуйте ещё раз.',
   'errors.blackjack.doubleNotAllowed': 'Удвоение сейчас недоступно.',
+  'errors.blackjack.splitNotAllowed':
+    'Разделить сейчас нельзя: только первые две карты одинаковой стоимости.',
+  'errors.blackjack.handLimitReached':
+    'Достигнут лимит рук: на столе не больше 12 рук, а при таком числе игроков лимит на игрока ниже.',
   'errors.blackjack.dealerRequired':
     'Дилер не выбран или больше не участвует в комнате. Выберите дилера.',
   'errors.blackjack.dealerForbidden': 'Выбрать дилера может только создатель комнаты.',
@@ -190,7 +200,7 @@ export const ru = {
   'errors.blackjack.notDealer': 'Начать раунд может только выбранный дилер.',
   'errors.blackjack.playersNotReady': 'Не все подключённые игроки готовы начать раунд.',
   'errors.blackjack.noPlayers': 'В комнате нет подключённых игроков.',
-  'errors.blackjack.tableFull': 'За столом уже максимум 12 игроков.',
+  'errors.blackjack.tableFull': 'За столом уже максимум 6 игроков.',
   'errors.blackjack.deckExhausted':
     'В колоде закончились карты. Раунд нельзя продолжить; стол восстановится после истечения срока хранения состояния или сброса хранилища.',
   'errors.blackjack.unknownEvent': 'Сервер не распознал действие. Попробуйте ещё раз.',

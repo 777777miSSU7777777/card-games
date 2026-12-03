@@ -29,12 +29,21 @@ export const BET = 10;
 export const DEALER_STANDS_ON = 17;
 
 /**
- * 12 playing participants use 26 of the 52 cards at the deal, leaving a 26-card reserve for
- * hits and dealer draws. The selected dealer-player does not play and is not counted, so a
- * room may hold one dealer plus up to twelve players. A larger table is rejected before any
- * card is dealt.
+ * A table seats at most six playing participants. The selected dealer-player does not play and
+ * is not counted, so a room may hold one dealer plus up to six players. A larger table is
+ * rejected before any card is dealt.
  */
-export const MAX_ROUND_PLAYERS = 12;
+export const MAX_ROUND_PLAYERS = 6;
+
+/**
+ * Absolute ceiling of hands on one table, across all playing participants. Splitting a hand
+ * consumes one free slot; the dealer hand is not counted. The per-player ceiling is lower and
+ * depends on the number of players in the round (see `maxHandsForPlayerCount`).
+ */
+export const MAX_TABLE_HANDS = 12;
+
+/** Absolute per-player ceiling; a smaller table may allow fewer hands per player. */
+export const MAX_HANDS_PER_PLAYER = 6;
 
 /** Redis TTL of the persisted game state, refreshed on every write. */
 export const GAME_STATE_TTL_SECONDS = 86400;
@@ -60,19 +69,28 @@ export type PlayerStatus = 'playing' | 'stood' | 'bust' | 'blackjack';
 /** Settlement outcome; `blackjack` means a natural blackjack win paid 3:2. */
 export type HandOutcome = 'win' | 'lose' | 'push' | 'blackjack';
 
-/** Player state broadcast to every client. The hands of all players are public. */
-export interface PlayerState {
-  readonly userId: string;
-  readonly name: string;
+/** Public state of one hand. A player has one hand after the deal and more after splits. */
+export interface HandState {
   readonly cards: readonly Card[];
   readonly total: number;
-  /** Current stake: `BET` after the deal and `BET * 2` after a double. */
+  /** Current stake of this hand: `BET` after the deal/split and `BET * 2` after a double. */
   readonly bet: number;
   readonly status: PlayerStatus;
   /** `null` until the round is settled. */
   readonly outcome: HandOutcome | null;
-  /** Score delta of the round, `0` until the round is settled. */
+  /** Score delta of this hand, `0` until the round is settled. */
   readonly net: number;
+}
+
+/**
+ * Player state broadcast to every client. A player owns one or more hands; the hands of all
+ * players are public and stay in play order (split hands are inserted right after their
+ * source hand).
+ */
+export interface PlayerState {
+  readonly userId: string;
+  readonly name: string;
+  readonly hands: readonly HandState[];
 }
 
 /**
@@ -131,9 +149,13 @@ export interface GameRules {
     readonly numerator: number;
     readonly denominator: number;
   };
-  readonly splitAllowed: false;
+  readonly splitAllowed: true;
   readonly insuranceAllowed: false;
   readonly surrenderAllowed: false;
+  /** Hard table limits; the per-player hand limit is derived from the round size. */
+  readonly maxPlayers: number;
+  readonly maxHandsPerTable: number;
+  readonly maxHandsPerPlayer: number;
 }
 
 /** Public snapshot of the game; identical for every subscriber of a room. */
@@ -160,6 +182,8 @@ export interface GameView {
   readonly dealerCanDraw: boolean;
   /** User whose turn it is, or `null` in `lobby`, `dealer_turn` and `settled`. */
   readonly currentTurnUserId: string | null;
+  /** Index of the active hand inside `currentTurnUserId`'s `hands`; `null` outside turns. */
+  readonly currentTurnHandIndex: number | null;
   /** Scores of playing users only; the current dealer is filtered out of the view. */
   readonly scoreboard: readonly ScoreboardEntry[];
   /**
@@ -200,6 +224,8 @@ export interface GameState {
   /** Server-only hand of the selected dealer-player, including the hole card. */
   readonly dealer: DealerHand;
   readonly currentTurnUserId: string | null;
+  /** Index of the active hand of `currentTurnUserId`; always set in `player_turns`. */
+  readonly currentTurnHandIndex: number | null;
   readonly scoreboard: readonly ScoreboardEntry[];
   /**
    * Room members who marked themselves ready for the next round. Readiness is kept across
@@ -210,7 +236,7 @@ export interface GameState {
 }
 
 /** Player actions accepted during `player_turns`. */
-export type BlackjackAction = 'hit' | 'stand' | 'double';
+export type BlackjackAction = 'hit' | 'stand' | 'double' | 'split';
 
 /** Empty payload of client frames that carry no data. */
 export type EmptyPayload = Record<string, never>;
@@ -310,6 +336,8 @@ export type ErrorCode =
   | 'ERR_BLACKJACK_NOT_YOUR_TURN'
   | 'ERR_BLACKJACK_INVALID_ACTION'
   | 'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED'
+  | 'ERR_BLACKJACK_SPLIT_NOT_ALLOWED'
+  | 'ERR_BLACKJACK_HAND_LIMIT_REACHED'
   | 'ERR_BLACKJACK_DEALER_REQUIRED'
   | 'ERR_BLACKJACK_DEALER_FORBIDDEN'
   | 'ERR_BLACKJACK_INVALID_DEALER'

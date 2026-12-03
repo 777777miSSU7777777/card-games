@@ -122,6 +122,11 @@ export const en: Record<MessageKey, string> = {
   'blackjack.bet': 'Bet: {{bet}}',
   'blackjack.cards.dealer': 'Dealer cards',
   'blackjack.cards.player': 'Cards of {{name}}',
+  'blackjack.cards.playerHand': 'Cards of {{name}}, hand {{index}}',
+  'blackjack.hand.label': 'Hand {{index}} of {{total}}',
+  'blackjack.hands.count': 'Hands: {{count}}',
+  'blackjack.limits': 'Up to {{players}} players and {{hands}} hands per table.',
+  'blackjack.handLimit': 'At this table size a player may have up to {{limit}} hands.',
   'blackjack.card.aria': '{{rank}} of {{suit}}',
   'blackjack.card.back': 'Face-down card',
   'blackjack.suit.clubs': 'clubs',
@@ -157,6 +162,7 @@ export const en: Record<MessageKey, string> = {
   'blackjack.action.hit': 'Hit',
   'blackjack.action.stand': 'Stand',
   'blackjack.action.double': 'Double',
+  'blackjack.action.split': 'Split',
   'blackjack.action.dealerHit': 'Draw',
   'blackjack.action.dealerStand': 'Stand',
   'blackjack.error.dismiss': 'Dismiss message',
@@ -185,6 +191,10 @@ export const en: Record<MessageKey, string> = {
   'errors.blackjack.notYourTurn': 'It is not your turn.',
   'errors.blackjack.invalidAction': 'Invalid action. Try again.',
   'errors.blackjack.doubleNotAllowed': 'Doubling is not available now.',
+  'errors.blackjack.splitNotAllowed':
+    'Splitting is not available now: only the first two cards of equal value can be split.',
+  'errors.blackjack.handLimitReached':
+    'The hand limit has been reached: the table allows at most 12 hands and this table size allows fewer per player.',
   'errors.blackjack.dealerRequired':
     'No dealer is selected or the selected dealer is no longer in the room. Choose a dealer.',
   'errors.blackjack.dealerForbidden': 'Only the room owner can choose the dealer.',
@@ -192,7 +202,7 @@ export const en: Record<MessageKey, string> = {
   'errors.blackjack.notDealer': 'Only the selected dealer can start the round.',
   'errors.blackjack.playersNotReady': 'Not every connected player is ready to start the round.',
   'errors.blackjack.noPlayers': 'There are no connected players in the room.',
-  'errors.blackjack.tableFull': 'The table already has the maximum of 12 players.',
+  'errors.blackjack.tableFull': 'The table already has the maximum of 6 players.',
   'errors.blackjack.deckExhausted':
     'The deck has run out of cards. The round cannot continue; the table recovers after the state expires or the store is reset.',
   'errors.blackjack.unknownEvent': 'The server did not recognize the action. Try again.',
