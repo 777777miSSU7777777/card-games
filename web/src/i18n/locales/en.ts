@@ -123,8 +123,6 @@ export const en: Record<MessageKey, string> = {
   'blackjack.cards.dealer': 'Dealer cards',
   'blackjack.cards.player': 'Cards of {{name}}',
   'blackjack.cards.playerHand': 'Cards of {{name}}, hand {{index}}',
-  'blackjack.hand.label': 'Hand {{index}} of {{total}}',
-  'blackjack.hands.count': 'Hands: {{count}}',
   'blackjack.limits': 'Up to {{players}} players and {{hands}} hands per table.',
   'blackjack.handLimit': 'At this table size a player may have up to {{limit}} hands.',
   'blackjack.hands.selectLabel': 'Hands',
@@ -144,6 +142,10 @@ export const en: Record<MessageKey, string> = {
   'blackjack.status.bust': 'Bust',
   'blackjack.status.blackjack': 'Blackjack',
   'blackjack.turn': 'Turn',
+  'blackjack.outcome.win': 'Win',
+  'blackjack.outcome.lose': 'Loss',
+  'blackjack.outcome.push': 'Push',
+  'blackjack.outcome.blackjack': 'Blackjack',
   'blackjack.spectator':
     'You joined after the round started and are watching. You can play from the next round.',
   'blackjack.sittingOut':

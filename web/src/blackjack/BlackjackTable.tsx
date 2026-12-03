@@ -20,6 +20,7 @@ import type {
   DealerPlayerView,
   DealerState,
   GameView,
+  HandOutcome,
   HandSelection,
   HandState,
   Phase,
@@ -70,6 +71,20 @@ const PLAYER_STATUS_COLORS: Record<PlayerStatus, string> = {
   playing: 'blue',
   stood: 'gray',
   bust: 'red',
+  blackjack: 'yellow',
+};
+
+const OUTCOME_LABEL_KEYS: Record<HandOutcome, MessageKey> = {
+  win: 'blackjack.outcome.win',
+  lose: 'blackjack.outcome.lose',
+  push: 'blackjack.outcome.push',
+  blackjack: 'blackjack.outcome.blackjack',
+};
+
+const OUTCOME_COLORS: Record<HandOutcome, string> = {
+  win: 'green',
+  lose: 'red',
+  push: 'gray',
   blackjack: 'yellow',
 };
 
@@ -207,6 +222,10 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
   const dealerTurn = game !== null && game.phase === 'dealer_turn';
   const currentPlayer = game?.players.find((player) => player.userId === currentUser?.id) ?? null;
   const currentTurnHandIndex = game?.currentTurnHandIndex ?? null;
+  const myActiveHandIndex =
+    game !== null && currentUser !== null && game.currentTurnUserId === currentUser.id
+      ? game.currentTurnHandIndex
+      : null;
   const activeHand =
     currentPlayer !== null && currentTurnHandIndex !== null
       ? (currentPlayer.hands[currentTurnHandIndex] ?? null)
@@ -458,7 +477,7 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
                 )}
               </section>
 
-              <MyHandPeek player={currentPlayer} />
+              <MyHandPeek player={currentPlayer} activeHandIndex={myActiveHandIndex} />
               {actionBar}
             </>
           )}
@@ -921,7 +940,6 @@ interface PlayerArticleProps {
 
 function PlayerArticle({ player, isCurrentUser, activeHandIndex }: PlayerArticleProps) {
   const { t } = useTranslation();
-  const hasMultipleHands = player.hands.length > 1;
 
   return (
     <article className="bj-seat" aria-label={player.name}>
@@ -933,15 +951,6 @@ function PlayerArticle({ player, isCurrentUser, activeHandIndex }: PlayerArticle
           {isCurrentUser ? (
             <Badge size="xs" variant="light">
               {t('room.member.you')}
-            </Badge>
-          ) : null}
-        </div>
-        <div className="bj-seat__badges">
-          {hasMultipleHands ? (
-            <Badge size="xs" variant="light">
-              {t('blackjack.hands.count', {
-                count: player.hands.length,
-              })}
             </Badge>
           ) : null}
         </div>
@@ -986,15 +995,10 @@ function HandArticle({ hand, playerName, handIndex, handCount, isActive }: HandA
   return (
     <div className="bj-hand">
       <div className="bj-hand__head">
-        {handCount > 1 ? (
-          <Text size="xs" fw={700} className="bj-muted">
-            {t('blackjack.hand.label', { index: handIndex + 1, total: handCount })}
-          </Text>
-        ) : null}
         <span className="bj-hand__total">{hand.total}</span>
       </div>
 
-      <CardRow cards={hand.cards} label={cardsLabel} />
+      <CardRow cards={hand.cards} label={cardsLabel} highlighted={isActive} />
 
       <span className="bj-hand__bet">{t('blackjack.bet', { bet: hand.bet })}</span>
 
@@ -1002,6 +1006,11 @@ function HandArticle({ hand, playerName, handIndex, handCount, isActive }: HandA
         {isActive ? (
           <Badge color="blue" size="xs" variant="light">
             {t('blackjack.turn')}
+          </Badge>
+        ) : null}
+        {hand.outcome !== null ? (
+          <Badge color={OUTCOME_COLORS[hand.outcome]} size="xs" variant="light">
+            {t(OUTCOME_LABEL_KEYS[hand.outcome])}
           </Badge>
         ) : null}
         <Badge color={PLAYER_STATUS_COLORS[hand.status]} size="xs" variant="light">
@@ -1014,10 +1023,11 @@ function HandArticle({ hand, playerName, handIndex, handCount, isActive }: HandA
 
 interface MyHandPeekProps {
   readonly player: PlayerState | null;
+  readonly activeHandIndex: number | null;
 }
 
 /** Cards-only duplicate of the current player's hands above the action bar. */
-function MyHandPeek({ player }: MyHandPeekProps) {
+function MyHandPeek({ player, activeHandIndex }: MyHandPeekProps) {
   const { t } = useTranslation();
 
   if (player === null || player.hands.length === 0) {
@@ -1036,6 +1046,7 @@ function MyHandPeek({ player }: MyHandPeekProps) {
             cards={hand.cards}
             label={t('blackjack.cards.player', { name: player.name })}
             variant="peek"
+            highlighted={activeHandIndex === handIndex}
           />
         );
       })}
@@ -1048,13 +1059,23 @@ interface CardRowProps {
   readonly label: string;
   readonly hidden?: boolean;
   readonly variant?: 'dealer' | 'player' | 'peek';
+  readonly highlighted?: boolean;
 }
 
-function CardRow({ cards, label, hidden = false, variant = 'player' }: CardRowProps) {
+function CardRow({
+  cards,
+  label,
+  hidden = false,
+  variant = 'player',
+  highlighted = false,
+}: CardRowProps) {
   const { t } = useTranslation();
 
   return (
-    <fieldset className={`bj-card-row bj-card-row--${variant}`} aria-label={label}>
+    <fieldset
+      className={`bj-card-row bj-card-row--${variant}${highlighted ? ' bj-card-row--current' : ''}`}
+      aria-label={label}
+    >
       {cards.map((card, index) => (
         <PlayingCard
           key={`${card.suit}-${card.rank}`}
