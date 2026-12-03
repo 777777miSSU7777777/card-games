@@ -155,11 +155,54 @@ export function RoomScreen() {
           <UiControls />
         </Group>
 
-        <Group justify="space-between" align="center" wrap="nowrap">
-          <Title order={1}>{gameName}</Title>
-          <Badge color={isOwner ? 'blue' : 'gray'} size="lg">
-            {t(roleLabelKey(room.role))}
-          </Badge>
+        <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
+          <Group gap="sm" align="center" wrap="nowrap">
+            <Title order={1}>{gameName}</Title>
+            <Badge color={isOwner ? 'blue' : 'gray'} size="lg">
+              {t(roleLabelKey(room.role))}
+            </Badge>
+          </Group>
+
+          <Group gap="xs" align="center" wrap="nowrap">
+            {isOwner && inviteCode !== null ? (
+              <>
+                <Text fw={500} size="sm">
+                  {t('room.inviteCode.label')}
+                </Text>
+                <Code>{inviteCode}</Code>
+                <Button
+                  size="xs"
+                  variant={copied ? 'light' : 'filled'}
+                  color={copied ? 'teal' : 'blue'}
+                  onClick={() => void handleCopy()}
+                >
+                  {copied ? t('room.inviteCode.copied') : t('room.inviteCode.copy')}
+                </Button>
+              </>
+            ) : null}
+
+            {isOwner ? (
+              <Button
+                size="sm"
+                color="red"
+                variant="light"
+                disabled={pending}
+                onClick={() => openConfirm({ type: 'delete' })}
+              >
+                {t('room.delete')}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                color="red"
+                variant="light"
+                disabled={pending}
+                onClick={() => openConfirm({ type: 'leave' })}
+              >
+                {t('room.leave')}
+              </Button>
+            )}
+          </Group>
         </Group>
 
         {room.game === 'blackjack' ? (
@@ -170,46 +213,6 @@ export function RoomScreen() {
             onKickMember={(member) => openConfirm({ type: 'kick', member })}
           />
         ) : null}
-
-        {isOwner && inviteCode !== null ? (
-          <Stack gap="xs">
-            <Text fw={500} size="sm">
-              {t('room.inviteCode.label')}
-            </Text>
-            <Group gap="sm">
-              <Code>{inviteCode}</Code>
-              <Button
-                variant={copied ? 'light' : 'filled'}
-                color={copied ? 'teal' : 'blue'}
-                onClick={() => void handleCopy()}
-              >
-                {copied ? t('room.inviteCode.copied') : t('room.inviteCode.copy')}
-              </Button>
-            </Group>
-          </Stack>
-        ) : null}
-
-        <Group>
-          {isOwner ? (
-            <Button
-              color="red"
-              variant="light"
-              disabled={pending}
-              onClick={() => openConfirm({ type: 'delete' })}
-            >
-              {t('room.delete')}
-            </Button>
-          ) : (
-            <Button
-              color="red"
-              variant="light"
-              disabled={pending}
-              onClick={() => openConfirm({ type: 'leave' })}
-            >
-              {t('room.leave')}
-            </Button>
-          )}
-        </Group>
       </Stack>
 
       <Modal
