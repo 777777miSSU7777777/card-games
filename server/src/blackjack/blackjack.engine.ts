@@ -46,7 +46,7 @@ export const BLACKJACK_RULES = {
 /**
  * Per-player hand limit of a round with `playerCount` participants: the table ceiling is
  * shared evenly, but a single player never gets more than `MAX_HANDS_PER_PLAYER`.
- * Examples: 1 or 2 players -> 6, 3 -> 4, 4 -> 3, 5 or 6 -> 2.
+ * Examples: 1 player -> 6, 2 -> 3, 3 -> 2, 4 or more -> 1 (no split).
  */
 export function maxHandsForPlayerCount(playerCount: number): number {
   if (playerCount <= 0) {

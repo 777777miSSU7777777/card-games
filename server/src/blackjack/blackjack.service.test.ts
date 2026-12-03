@@ -724,8 +724,8 @@ test('setHands clamps a chosen count to the current table limit and accepts zero
   const connected = members.map((member) => member.id);
 
   const clamped = await service.setHands(alice, ROOM_ID, 5, connected);
-  // Six connected non-dealers -> the per-player limit is floor(12 / 6) = 2.
-  assert.deepEqual(clamped.handSelections, [{ userId: alice.id, hands: 2 }]);
+  // Six connected non-dealers -> the per-player limit is floor(6 / 6) = 1.
+  assert.deepEqual(clamped.handSelections, [{ userId: alice.id, hands: 1 }]);
 
   const skipped = await service.setHands(alice, ROOM_ID, 0, connected);
   assert.deepEqual(skipped.handSelections, [{ userId: alice.id, hands: 0 }]);
@@ -806,14 +806,14 @@ test('startRound clamps selected hands to the limit of the actual six-player tab
     [...players, dave].map((member) => member.id),
   );
 
-  // Six players share the 12-hand ceiling: every one of them gets two hands.
-  assert.equal(tableHandCount(view.players), 12);
+  // Six players share the 6-hand ceiling: every one of them gets one hand.
+  assert.equal(tableHandCount(view.players), 6);
   for (const player of view.players) {
-    assert.equal(player.hands.length, 2);
+    assert.equal(player.hands.length, 1);
   }
   assert.deepEqual(
     view.handSelections.map((entry) => [entry.userId, entry.hands]),
-    players.map((player) => [player.id, 2]),
+    players.map((player) => [player.id, 1]),
   );
 });
 

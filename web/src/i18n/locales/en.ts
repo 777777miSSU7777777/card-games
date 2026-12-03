@@ -205,7 +205,7 @@ export const en: Record<MessageKey, string> = {
   'errors.blackjack.splitNotAllowed':
     'Splitting is not available now: only the first two cards of equal value can be split.',
   'errors.blackjack.handLimitReached':
-    'The hand limit has been reached: the table allows at most 12 hands and this table size allows fewer per player.',
+    'The hand limit has been reached: the table allows at most 6 hands and this table size allows fewer per player.',
   'errors.blackjack.dealerRequired':
     'No dealer is selected or the selected dealer is no longer in the room. Choose a dealer.',
   'errors.blackjack.dealerForbidden': 'Only the room owner can choose the dealer.',

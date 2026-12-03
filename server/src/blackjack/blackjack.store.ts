@@ -84,9 +84,10 @@ export function gameStateKey(roomId: string): string {
  * snapshots written before readiness was added have no `readyUserIds`, snapshots written
  * before hand selection have no `handSelections`, snapshots written before multi-hand support
  * store one flat hand per player, and snapshots written before split have `splitAllowed: false`
- * and no table limits. All of them stay readable: players are
- * wrapped into `hands: [hand]`, the turn gets hand index 0, old rules are replaced with the
- * current static rules, and missing hand selections default to one hand. Anything else invalid stays rejected.
+ * and no table limits. Snapshots written before the table cap was lowered to six hands keep
+ * `maxHandsPerTable: 12`. All of them stay readable: players are wrapped into `hands: [hand]`,
+ * the turn gets hand index 0, old rules are replaced with the current static rules, and missing
+ * hand selections default to one hand. Anything else invalid stays rejected.
  */
 function normalizeLegacyState(value: unknown): unknown {
   if (!isRecord(value)) {
@@ -111,7 +112,11 @@ function normalizeLegacyState(value: unknown): unknown {
   if (!('currentTurnHandIndex' in normalized)) {
     normalized.currentTurnHandIndex = normalized.currentTurnUserId == null ? null : 0;
   }
-  if (isRecord(normalized.rules) && normalized.rules.splitAllowed === false) {
+  if (
+    isRecord(normalized.rules) &&
+    (normalized.rules.splitAllowed === false ||
+      (normalized.rules.splitAllowed === true && normalized.rules.maxHandsPerTable === 12))
+  ) {
     normalized.rules = BLACKJACK_RULES;
   }
   return normalized;

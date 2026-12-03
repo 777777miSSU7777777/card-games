@@ -222,6 +222,25 @@ test('RedisGameStore wraps a pre-split single-hand player and upgrades old rules
   assert.deepEqual(loaded.rules, BLACKJACK_RULES);
 });
 
+test('RedisGameStore upgrades a snapshot with the previous 12-hand table cap', async () => {
+  const redis = new FakeRedis();
+  const warnings: WarnCall[] = [];
+  const store = new RedisGameStore(redis as unknown as Redis, makeLogger(warnings));
+  const state = makeState();
+  const legacy = {
+    ...state,
+    rules: { ...state.rules, maxHandsPerTable: 12 },
+  };
+
+  redis.values.set(gameStateKey(ROOM_ID), JSON.stringify(legacy));
+
+  const loaded = await store.load(ROOM_ID);
+  assert.ok(loaded);
+  assert.equal(warnings.length, 0);
+  assert.deepEqual(loaded.rules, BLACKJACK_RULES);
+  assert.equal(loaded.rules.maxHandsPerTable, 6);
+});
+
 test('RedisGameStore ignores corrupt JSON, malformed states, and a different room id', async () => {
   const redis = new FakeRedis();
   const warnings: WarnCall[] = [];

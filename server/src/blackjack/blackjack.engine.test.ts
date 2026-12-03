@@ -285,7 +285,7 @@ test('dealRound accepts six players with a reserve and rejects seven with a tabl
   assert.equal(MAX_ROUND_PLAYERS, 6);
   assert.equal(state.dealer.cards.length, 2);
   assert.equal(state.deck.length, 52 - MAX_ROUND_PLAYERS * 2 - 2);
-  assert.ok(state.deck.length >= 26);
+  assert.ok(state.deck.length >= 38);
 
   const players7 = Array.from({ length: MAX_ROUND_PLAYERS + 1 }, (_, index) => ({
     userId: `user-${index}`,
@@ -323,7 +323,7 @@ test('dealRound deals the requested number of hands to every player', () => {
   }
 });
 
-test('dealRound rejects a table that requests more than 12 hands', () => {
+test('dealRound rejects a table that requests more than 6 hands', () => {
   const players = [
     { userId: 'many-1', name: 'Many One', hands: 4 },
     { userId: 'many-2', name: 'Many Two', hands: 4 },
@@ -1003,11 +1003,11 @@ test('toView reports dealerCanDraw only in dealer_turn', () => {
 test('maxHandsForPlayerCount shares the table ceiling between players', () => {
   assert.equal(maxHandsForPlayerCount(0), 0);
   assert.equal(maxHandsForPlayerCount(1), 6);
-  assert.equal(maxHandsForPlayerCount(2), 6);
-  assert.equal(maxHandsForPlayerCount(3), 4);
-  assert.equal(maxHandsForPlayerCount(4), 3);
-  assert.equal(maxHandsForPlayerCount(5), 2);
-  assert.equal(maxHandsForPlayerCount(6), 2);
+  assert.equal(maxHandsForPlayerCount(2), 3);
+  assert.equal(maxHandsForPlayerCount(3), 2);
+  assert.equal(maxHandsForPlayerCount(4), 1);
+  assert.equal(maxHandsForPlayerCount(5), 1);
+  assert.equal(maxHandsForPlayerCount(6), 1);
 });
 
 test('split turns one pair into two hands, draws one card each, and keeps the first hand current', () => {
@@ -1106,18 +1106,14 @@ test('split is rejected for unequal card values and for hands with more than two
   );
 });
 
-test('split respects the two-hand cap of a six-player table', () => {
+test('split respects the one-hand cap of a five-player table', () => {
   const state = makeState({
     players: [
-      makeMultiPlayer('user-1', [
-        makeHand([card('5'), card('5')]),
-        makeHand([card('10'), card('8')], { status: 'stood' }),
-      ]),
+      makePlayer('user-1', [card('5'), card('5')]),
       makePlayer('user-2', [card('10'), card('8')]),
       makePlayer('user-3', [card('10'), card('8')]),
       makePlayer('user-4', [card('10'), card('8')]),
       makePlayer('user-5', [card('10'), card('8')]),
-      makePlayer('user-6', [card('10'), card('8')]),
     ],
     dealer: makeDealer([card('10'), card('7')]),
     deck: [card('4'), card('5')],
@@ -1129,24 +1125,21 @@ test('split respects the two-hand cap of a six-player table', () => {
   );
 });
 
-test('split respects the 12-hand table cap', () => {
-  const playerOneHands = Array.from({ length: 6 }, (_, index) =>
+test('split respects the 6-hand table cap', () => {
+  const playerHands = Array.from({ length: 6 }, (_, index) =>
     makeHand(
       index === 0 ? [card('5'), card('5')] : [card('10'), card('8')],
       index === 0 ? {} : { status: 'stood' },
     ),
   );
-  const playerTwoHands = Array.from({ length: 6 }, () =>
-    makeHand([card('10'), card('8')], { status: 'stood' }),
-  );
   const state = makeState({
-    players: [makeMultiPlayer('user-1', playerOneHands), makeMultiPlayer('user-2', playerTwoHands)],
+    players: [makeMultiPlayer('user-1', playerHands)],
     dealer: makeDealer([card('10'), card('7')]),
     deck: [card('4'), card('5')],
     currentTurnUserId: 'user-1',
   });
 
-  assert.equal(tableHandCount(state.players), 12);
+  assert.equal(tableHandCount(state.players), 6);
   expectEngineError('ERR_BLACKJACK_HAND_LIMIT_REACHED', () =>
     applyAction(state, 'user-1', 'split'),
   );

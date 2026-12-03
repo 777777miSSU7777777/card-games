@@ -17,8 +17,8 @@
 - фиксированная ставка 10, `double` повышает её до 20;
 - `hit`, `stand`, `double`, `split`; без insurance и surrender;
 - перед стартом каждый не-дилер выбирает число рук на раунд (`0` — пропустить раунд);
-  лимит зависит от числа игроков: `min(6, floor(12 / число игроков))`
-  (1–2 игрока → 6, 3 → 4, 4 → 3, 5–6 → 2), всего на столе до 12 рук;
+  лимит зависит от числа игроков: `min(6, floor(6 / число игроков))`
+  (1 игрок → 6, 2 → 3, 3 → 2, 4+ → 1, то есть split недоступен), всего на столе до 6 рук;
 - дилер добирает до 17, а на мягких 17 дилер-игрок может добрать одну карту или сказать
   «Хватит»; блэкджек платит 3:2, обычная победа 1:1, push 0;
 - баланса нет: играющие копят scoreboard (сумма net по раундам), у каждого дилера отдельный
@@ -94,8 +94,8 @@
   (0–6). Значение по умолчанию — 1; `0` означает «пропустить раунд»: игрок не получает карт,
   не входит в `players`, не блокирует старт и не должен быть готов. Выбор сохраняется между
   раундами, как и готовность (§2.12), и виден всем в `GameView.handSelections`.
-- Сервер урезает выбор до фактического лимита `min(6, floor(12 / число играющих))`
-  (`MAX_TABLE_HANDS = 12`). Урезание происходит и при `set_hands`, и повторно на старте: если
+- Сервер урезает выбор до фактического лимита `min(6, floor(6 / число играющих))`
+  (`MAX_TABLE_HANDS = 6`). Урезание происходит и при `set_hands`, и повторно на старте: если
   состав стола вырос после выбора, игрок получит максимум, разрешённый новым составом, а не
   ошибку. Урезанные значения сохраняются в состоянии.
 - Старт требует выбранного `dealerPlayer`, который всё ещё является участником комнаты, и
@@ -113,8 +113,8 @@
   Порядок игроков — порядок вступления в комнату (`joinedAt` по возрастанию, при равенстве —
   `userId`). Каждая рука получает две карты в открытую, дилеру раздаются две карты, вторая
   закрыта.
-- Число карт на раздаче зависит от выбора: `2 × (сумма рук) + 2`. При 6 игроках по 2 руки —
-  26 карт, остаётся 26 карт резерва. Если резерв всё же исчерпан (игроки долго добирают и
+- Число карт на раздаче зависит от выбора: `2 × (сумма рук) + 2`. Максимум — 6 рук: 14 карт,
+  остаётся 38 карт резерва. Если резерв всё же исчерпан (игроки долго добирают и
   сплитуют), вместо generic 1011 приходит `ERR_BLACKJACK_DECK_EXHAUSTED`. Это защитный и
   редкий сценарий. После `ERR_BLACKJACK_DECK_EXHAUSTED` раунд остаётся в `player_turns`,
   `start_round` недоступен, а восстановление возможно только через истечение TTL (24 ч) или
@@ -165,8 +165,8 @@
   сплитоваться.
 - Ре-сплит разрешён: новая split-рука, снова получившая пару равной стоимости, может быть
   расщеплена в пределах лимитов (для тузов — нет).
-- Лимиты: всего не более `MAX_TABLE_HANDS = 12` рук на столе; у игрока — не более
-  `min(6, floor(12 / число игроков раунда))` рук, причём выбранные до старта руки уже
+- Лимиты: всего не более `MAX_TABLE_HANDS = 6` рук на столе; у игрока — не более
+  `min(6, floor(6 / число игроков раунда))` рук, причём выбранные до старта руки уже
   занимают часть этого лимита. При превышении сервер отвечает
   `ERR_BLACKJACK_HAND_LIMIT_REACHED`, при попытке split без пары равной стоимости —
   `ERR_BLACKJACK_SPLIT_NOT_ALLOWED`.
@@ -448,7 +448,7 @@
     "insuranceAllowed": false,
     "surrenderAllowed": false,
     "maxPlayers": 6,
-    "maxHandsPerTable": 12,
+    "maxHandsPerTable": 6,
     "maxHandsPerPlayer": 6
   }
 }
@@ -550,7 +550,7 @@ interface GameRules {
   insuranceAllowed: false;
   surrenderAllowed: false;
   maxPlayers: 6; // MAX_ROUND_PLAYERS
-  maxHandsPerTable: 12; // MAX_TABLE_HANDS
+  maxHandsPerTable: 6; // MAX_TABLE_HANDS
   maxHandsPerPlayer: 6; // MAX_HANDS_PER_PLAYER, верхняя граница
 }
 ```
@@ -693,7 +693,7 @@ interface DealerPlayerView {
     "insuranceAllowed": false,
     "surrenderAllowed": false,
     "maxPlayers": 6,
-    "maxHandsPerTable": 12,
+    "maxHandsPerTable": 6,
     "maxHandsPerPlayer": 6
   }
 }
@@ -848,7 +848,7 @@ interface DealerPlayerView {
 
 ```json
 { "type": "auth_ok", "data": { "userId": "<uuid>" } }
-{ "type": "state", "data": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "currentTurnHandIndex": null, "scoreboard": [], "readyUserIds": [], "handSelections": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": true, "insuranceAllowed": false, "surrenderAllowed": false, "maxPlayers": 6, "maxHandsPerTable": 12, "maxHandsPerPlayer": 6 } } }
+{ "type": "state", "data": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "currentTurnHandIndex": null, "scoreboard": [], "readyUserIds": [], "handSelections": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": true, "insuranceAllowed": false, "surrenderAllowed": false, "maxPlayers": 6, "maxHandsPerTable": 6, "maxHandsPerPlayer": 6 } } }
 { "type": "error", "data": { "code": "ERR_BLACKJACK_WRONG_PHASE", "message": "Round is already in progress" } }
 ```
 
@@ -875,7 +875,7 @@ interface DealerPlayerView {
 Успех — `200`:
 
 ```json
-{ "game": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "currentTurnHandIndex": null, "scoreboard": [], "readyUserIds": [], "handSelections": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": true, "insuranceAllowed": false, "surrenderAllowed": false, "maxPlayers": 6, "maxHandsPerTable": 12, "maxHandsPerPlayer": 6 } } }
+{ "game": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "currentTurnHandIndex": null, "scoreboard": [], "readyUserIds": [], "handSelections": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": true, "insuranceAllowed": false, "surrenderAllowed": false, "maxPlayers": 6, "maxHandsPerTable": 6, "maxHandsPerPlayer": 6 } } }
 ```
 
 - Ответ содержит те же поля `GameView`, что и `state`-кадр, включая `dealerPlayer`
@@ -905,7 +905,7 @@ interface DealerPlayerView {
 | `ERR_BLACKJACK_INVALID_ACTION` | WS | Невалидный `data` (включая `set_hands` вне 0..6), повторный `auth`, не-`auth` до авторизации, `dealer_hit` без soft 17, `set_hands` от дилера |
 | `ERR_BLACKJACK_DOUBLE_NOT_ALLOWED` | WS | `double` не на первых двух картах, на блэкджеке или не в статусе `playing` |
 | `ERR_BLACKJACK_SPLIT_NOT_ALLOWED` | WS | `split` не на первых двух картах, при разной стоимости карт или не в статусе `playing` |
-| `ERR_BLACKJACK_HAND_LIMIT_REACHED` | WS | `split` превысил лимит 12 рук на столе или лимит рук на игрока (`min(6, floor(12 / число игроков))`) |
+| `ERR_BLACKJACK_HAND_LIMIT_REACHED` | WS | `split` превысил лимит 6 рук на столе или лимит рук на игрока (`min(6, floor(6 / число игроков))`) |
 | `ERR_BLACKJACK_DEALER_REQUIRED` | WS | `start_round` без выбранного дилера или выбранный дилер больше не участник комнаты |
 | `ERR_BLACKJACK_DEALER_FORBIDDEN` | WS | `set_dealer` от пользователя, который не владелец комнаты |
 | `ERR_BLACKJACK_INVALID_DEALER` | WS | `set_dealer` с `userId`, которого нет среди участников комнаты |
@@ -949,9 +949,9 @@ interface DealerPlayerView {
   дилера в `settled` возвращает просмотр раунда в `lobby` (номер раунда, scoreboard и банки
   сохраняются).
 - За столом максимум 6 играющих, дилер не считается. Игрок сам выбирает 0..6 рук на раунд
-  (0 — пропуск); фактическое число урезается до `min(6, floor(12 / число игроков))`. Всего
-  на столе не больше 12 рук, поэтому раздача — `2 × (сумма рук) + 2` карт; при полном
-  столе это 26 карт и 26 карт резерва. При 7+ подключённых не-дилерах с руками —
+  (0 — пропуск); фактическое число урезается до `min(6, floor(6 / число игроков))`. Всего
+  на столе не больше 6 рук, поэтому раздача — `2 × (сумма рук) + 2` карт; максимум это
+  14 карт и 38 карт резерва. При 7+ подключённых не-дилерах с руками —
   `ERR_BLACKJACK_TABLE_FULL`; при превышении лимита рук — `ERR_BLACKJACK_HAND_LIMIT_REACHED`;
   при исчерпании резерва — `ERR_BLACKJACK_DECK_EXHAUSTED`. Исчерпание резерва — защитный
   редкий сценарий; раунд после ошибки остаётся в `player_turns`, `start_round` недоступен,
@@ -981,7 +981,7 @@ interface DealerPlayerView {
 | `BET` | `10` |
 | `DEALER_STANDS_ON` | `17` |
 | `MAX_ROUND_PLAYERS` | `6` (только играющие; дилер не считается) |
-| `MAX_TABLE_HANDS` | `12` (все руки играющих; рука дилера не считается) |
+| `MAX_TABLE_HANDS` | `6` (все руки играющих; рука дилера не считается) |
 | `MAX_HANDS_PER_PLAYER` | `6` (абсолютный потолок; фактический лимит зависит от числа игроков) |
 | `GAME_STATE_TTL_SECONDS` | `86400` |
 | `GAME_STATE_KEY_PREFIX` | `"cg:blackjack:game:"` |

@@ -40,7 +40,7 @@ export const MAX_ROUND_PLAYERS = 6;
  * consumes one free slot; the dealer hand is not counted. The per-player ceiling is lower and
  * depends on the number of players in the round (see `maxHandsForPlayerCount`).
  */
-export const MAX_TABLE_HANDS = 12;
+export const MAX_TABLE_HANDS = 6;
 
 /** Absolute per-player ceiling; a smaller table may allow fewer hands per player. */
 export const MAX_HANDS_PER_PLAYER = 6;
