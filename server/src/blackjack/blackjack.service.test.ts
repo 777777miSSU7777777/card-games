@@ -868,3 +868,109 @@ test('settlement credits the bank of a dealer who has already left the room', as
   // Alice pushes, Bob loses 10: the bank of the departed dealer grows by 10.
   assert.deepEqual(view.dealerPlayer, { userId: dave.id, name: 'Dave', score: 15 });
 });
+
+test('the dealer turn pauses on soft 17 and dealerStand settles with a bank delta', async () => {
+  const store = new FakeStore();
+  store.states.set(
+    ROOM_ID,
+    withDealer(
+      makeState({
+        players: [makePlayer(alice, [card('10'), card('8')])], // 18
+        dealer: makeDealer([card('A'), card('6')]), // soft 17
+        currentTurnUserId: alice.id,
+      }),
+      bob,
+    ),
+  );
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  const paused = await service.act(alice, ROOM_ID, 'stand');
+  assert.equal(paused.phase, 'dealer_turn');
+  assert.equal(paused.dealerCanDraw, true);
+  assert.equal(paused.dealer.hidden, false);
+  assert.equal(paused.dealerPlayer?.userId, bob.id);
+
+  const settled = await service.dealerStand(bob, ROOM_ID);
+  assert.equal(settled.phase, 'settled');
+  assert.equal(settled.dealer.total, 17);
+  assert.equal(playerById(settled, alice.id).outcome, 'win');
+  assert.deepEqual(settled.dealerPlayer, { userId: bob.id, name: 'Bob', score: -10 });
+  assert.deepEqual(store.states.get(ROOM_ID)?.dealerScores, [{ userId: bob.id, score: -10 }]);
+});
+
+test('dealerHit draws exactly one card, settles, and rejects non-dealers', async () => {
+  const store = new FakeStore();
+  store.states.set(
+    ROOM_ID,
+    withDealer(
+      makeState({
+        players: [makePlayer(alice, [card('10'), card('8')])], // 18
+        dealer: makeDealer([card('A'), card('6')]), // soft 17
+        deck: [card('6')], // A+6+6 = 13
+        currentTurnUserId: alice.id,
+      }),
+      bob,
+    ),
+  );
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await service.act(alice, ROOM_ID, 'stand');
+  await assert.rejects(
+    () => service.dealerHit(alice, ROOM_ID),
+    (error: unknown) =>
+      error instanceof BlackjackEngineError && error.code === 'ERR_BLACKJACK_NOT_YOUR_TURN',
+  );
+
+  const settled = await service.dealerHit(bob, ROOM_ID);
+  assert.equal(settled.phase, 'settled');
+  assert.equal(settled.dealer.total, 13);
+  assert.equal(settled.dealer.cards.length, 3);
+  assert.equal(playerById(settled, alice.id).outcome, 'win');
+  assert.deepEqual(settled.dealerPlayer, { userId: bob.id, name: 'Bob', score: -10 });
+});
+
+test('dealer actions and round transitions are rejected outside dealer_turn', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, withDealer(makeState(), bob));
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.dealerStand(bob, ROOM_ID),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_WRONG_PHASE',
+  );
+  await assert.rejects(
+    () => service.startRound(alice, ROOM_ID, [alice.id]),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_WRONG_PHASE',
+  );
+  await assert.rejects(
+    () => service.setDealer(alice, ROOM_ID, bob.id),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_WRONG_PHASE',
+  );
+});
+
+test('setConnected auto-stands the dealer when the dealer is offline in dealer_turn', async () => {
+  const store = new FakeStore();
+  store.states.set(
+    ROOM_ID,
+    withDealer(
+      makeState({
+        phase: 'dealer_turn',
+        players: [makePlayer(alice, [card('10'), card('8')], { status: 'stood' })],
+        dealer: makeDealer([card('A'), card('6')]), // soft 17
+        currentTurnUserId: null,
+      }),
+      bob,
+    ),
+  );
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  const settled = await service.setConnected(ROOM_ID, bob.id, false);
+  assert.ok(settled);
+  assert.equal(settled.phase, 'settled');
+  assert.equal(settled.dealer.total, 17);
+  assert.deepEqual(settled.dealerPlayer, { userId: bob.id, name: 'Bob', score: -10 });
+});

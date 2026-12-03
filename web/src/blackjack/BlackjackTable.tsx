@@ -58,6 +58,7 @@ const CONNECTION_COLORS: Record<BlackjackConnectionStatus, string> = {
 const PHASE_LABEL_KEYS: Record<Phase, MessageKey> = {
   lobby: 'blackjack.phase.lobby',
   player_turns: 'blackjack.phase.playerTurns',
+  dealer_turn: 'blackjack.phase.dealerTurn',
   settled: 'blackjack.phase.settled',
 };
 
@@ -174,6 +175,10 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     send({ event: action, data: {} });
   };
 
+  const sendDealerAction = (action: 'dealer_hit' | 'dealer_stand'): void => {
+    send({ event: action, data: {} });
+  };
+
   const phase = game?.phase ?? 'lobby';
   const connectionOpen = connection === 'open';
   const dealerPlayer = game?.dealerPlayer ?? null;
@@ -181,6 +186,7 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
   const dealerIsMember =
     dealerPlayer === null || members.some((member) => member.user.id === dealerPlayer.userId);
   const betweenRounds = game !== null && (game.phase === 'lobby' || game.phase === 'settled');
+  const dealerTurn = game !== null && game.phase === 'dealer_turn';
   const currentPlayer = game?.players.find((player) => player.userId === currentUser?.id) ?? null;
   const canSelectDealer = connectionOpen && betweenRounds;
   const canStartRound = connectionOpen && betweenRounds && dealerPlayer !== null && dealerIsMember;
@@ -193,9 +199,11 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     currentPlayer !== null &&
     currentPlayer.status === 'playing';
   const canDouble = isMyTurn && currentPlayer !== null && currentPlayer.cards.length === 2;
+  const isDealerDecision = connectionOpen && dealerTurn && isDealerPlayer;
+  const canDealerHit = isDealerDecision && game?.dealerCanDraw === true;
   const isSpectator =
     game !== null &&
-    game.phase === 'player_turns' &&
+    (game.phase === 'player_turns' || game.phase === 'dealer_turn') &&
     !isDealerPlayer &&
     (currentUser === null || !game.players.some((player) => player.userId === currentUser.id));
   const dealerHasCards = game !== null && (game.dealer.cards.length > 0 || game.dealer.hidden);
@@ -319,8 +327,34 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               >
                 {t('blackjack.action.startRound')}
               </Button>
-              {/* The dealer does not bet or act; every member, the dealer included, may start a round. */}
-              {isDealerPlayer ? null : (
+
+              {dealerTurn ? (
+                isDealerPlayer ? (
+                  <>
+                    <Text size="sm" c="dimmed" w="100%">
+                      {t('blackjack.dealer.soft17Hint')}
+                    </Text>
+                    <Button
+                      variant="light"
+                      onClick={() => sendDealerAction('dealer_hit')}
+                      disabled={!canDealerHit}
+                    >
+                      {t('blackjack.action.dealerHit')}
+                    </Button>
+                    <Button
+                      variant="light"
+                      color="gray"
+                      onClick={() => sendDealerAction('dealer_stand')}
+                    >
+                      {t('blackjack.action.dealerStand')}
+                    </Button>
+                  </>
+                ) : (
+                  <Text size="sm" c="dimmed">
+                    {t('blackjack.dealer.waitingForDealer')}
+                  </Text>
+                )
+              ) : isDealerPlayer ? null : (
                 <>
                   <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
                     {t('blackjack.action.hit')}

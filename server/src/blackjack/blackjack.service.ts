@@ -8,6 +8,8 @@ import {
   BLACKJACK_RULES,
   BlackjackEngineError,
   dealRound,
+  dealerHit as engineDealerHit,
+  dealerStand as engineDealerStand,
   type RandomInt,
   type RoundPlayerInput,
   toView,
@@ -69,7 +71,7 @@ export class BlackjackService {
     return this.withRoomLock(roomId, async () => {
       const room = await this.loadBlackjackRoom(actor, roomId);
       const current = (await this.loadState(roomId)) ?? createLobbyState(roomId);
-      if (current.phase === 'player_turns') {
+      if (current.phase === 'player_turns' || current.phase === 'dealer_turn') {
         throw wrongPhase('The dealer can only be selected between rounds');
       }
       if (room.role !== 'owner') {
@@ -107,7 +109,7 @@ export class BlackjackService {
     return this.withRoomLock(roomId, async () => {
       const room = await this.loadBlackjackRoom(actor, roomId);
       const current = (await this.loadState(roomId)) ?? createLobbyState(roomId);
-      if (current.phase === 'player_turns') {
+      if (current.phase === 'player_turns' || current.phase === 'dealer_turn') {
         throw wrongPhase('Round is already in progress');
       }
 
@@ -164,10 +166,43 @@ export class BlackjackService {
     });
   }
 
+  /** The dealer-player's optional soft-17 decision: draw one card and settle. */
+  async dealerHit(actor: AuthUser, roomId: string): Promise<GameView> {
+    return this.withRoomLock(roomId, async () => {
+      await this.loadBlackjackRoom(actor, roomId);
+      const current = (await this.loadState(roomId)) ?? createLobbyState(roomId);
+      if (current.phase !== 'dealer_turn') {
+        throw wrongPhase('The dealer is not to act');
+      }
+      assertDealer(actor, current);
+
+      const next = applySettlement(engineDealerHit(current));
+      await this.saveState(next);
+      return toView(next);
+    });
+  }
+
+  /** The dealer-player declines the optional soft-17 card and settles the round. */
+  async dealerStand(actor: AuthUser, roomId: string): Promise<GameView> {
+    return this.withRoomLock(roomId, async () => {
+      await this.loadBlackjackRoom(actor, roomId);
+      const current = (await this.loadState(roomId)) ?? createLobbyState(roomId);
+      if (current.phase !== 'dealer_turn') {
+        throw wrongPhase('The dealer is not to act');
+      }
+      assertDealer(actor, current);
+
+      const next = applySettlement(engineDealerStand(current));
+      await this.saveState(next);
+      return toView(next);
+    });
+  }
+
   /**
    * Reacts to a presence change. A disconnect of the player whose turn it is auto-stands
-   * them; connecting is a no-op because the gateway owns presence. Returns `null` when the
-   * game state did not change, so the gateway does not broadcast noise.
+   * them; a disconnected dealer auto-stands the optional soft-17 decision. Connecting is a
+   * no-op because the gateway owns presence. Returns `null` when the game state did not
+   * change, so the gateway does not broadcast noise.
    */
   async setConnected(roomId: string, userId: string, connected: boolean): Promise<GameView | null> {
     if (connected) {
@@ -176,7 +211,17 @@ export class BlackjackService {
 
     return this.withRoomLock(roomId, async () => {
       const current = await this.loadState(roomId);
-      if (current?.phase !== 'player_turns' || current.currentTurnUserId !== userId) {
+      if (!current) {
+        return null;
+      }
+
+      if (current.phase === 'dealer_turn' && current.dealerPlayer?.userId === userId) {
+        const settled = applySettlement(engineDealerStand(current));
+        await this.saveState(settled);
+        return toView(settled);
+      }
+
+      if (current.phase !== 'player_turns' || current.currentTurnUserId !== userId) {
         return null;
       }
 
@@ -239,6 +284,16 @@ export class BlackjackService {
         this.roomLocks.delete(roomId);
       }
     }
+  }
+}
+
+/** Only the selected dealer-player may send the optional soft-17 actions. */
+function assertDealer(actor: AuthUser, state: GameState): void {
+  if (state.dealerPlayer?.userId !== actor.id) {
+    throw new BlackjackEngineError(
+      'ERR_BLACKJACK_NOT_YOUR_TURN',
+      'Only the selected dealer can act',
+    );
   }
 }
 

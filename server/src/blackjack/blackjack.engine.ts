@@ -257,8 +257,8 @@ export function dealRound(
     rules: context.rules,
   };
 
-  // With no active player (everyone has a natural blackjack) the dealer plays right away.
-  return state.currentTurnUserId === null ? finishRound(state).state : state;
+  // With no active player (everyone has a natural blackjack) the dealer phase starts right away.
+  return state.currentTurnUserId === null ? finishPlayerTurns(state) : state;
 }
 
 /**
@@ -325,19 +325,38 @@ export function applyAction(state: GameState, userId: string, action: BlackjackA
     currentTurnUserId: nextPlayer?.userId ?? null,
   };
 
-  return nextState.currentTurnUserId === null ? finishRound(nextState).state : nextState;
+  return nextState.currentTurnUserId === null ? finishPlayerTurns(nextState) : nextState;
 }
 
 /**
- * Plays the dealer hand to `DEALER_STANDS_ON` and settles every player. Scoreboard
- * accumulation is intentionally left to the service, which owns persisted scores.
+ * A hand is a soft 17 when it totals 17 and one of its aces is still counted as 11. For a
+ * 17, that is equivalent to counting every ace as 1 and adding the 10-point bonus of one ace.
  */
-export function finishRound(state: GameState): FinishRoundResult {
-  if (state.phase === 'settled') {
-    return { state, results: roundResults(state.players) };
+export function isSoft17(cards: readonly Card[]): boolean {
+  if (handTotal(cards) !== 17) {
+    return false;
   }
+  let hasAce = false;
+  let hardTotal = 0;
+  for (const card of cards) {
+    if (card.rank === 'A') {
+      hasAce = true;
+      hardTotal += 1;
+    } else {
+      hardTotal += cardValue(card);
+    }
+  }
+  return hasAce && hardTotal + 10 === 17;
+}
+
+/**
+ * Runs the dealer's mandatory draws after the last player has acted. The dealer draws while
+ * below 17; a final soft 17 pauses in `dealer_turn` for the selected dealer-player's optional
+ * decision, every other total settles immediately.
+ */
+export function finishPlayerTurns(state: GameState): GameState {
   if (state.phase !== 'player_turns') {
-    throw new BlackjackEngineError('ERR_BLACKJACK_WRONG_PHASE', 'There is no round to settle');
+    throw new BlackjackEngineError('ERR_BLACKJACK_WRONG_PHASE', 'There is no round to finish');
   }
   if (state.players.some((player) => player.status === 'playing')) {
     throw new BlackjackEngineError(
@@ -354,8 +373,81 @@ export function finishRound(state: GameState): FinishRoundResult {
     dealerCards.push(drawn.card);
   }
 
-  const dealerTotal = handTotal(dealerCards);
-  const dealerBlackjack = isBlackjack(dealerCards);
+  const advanced: GameState = {
+    ...state,
+    deck,
+    dealer: { cards: dealerCards, total: handTotal(dealerCards) },
+    currentTurnUserId: null,
+  };
+
+  // Only a soft 17 with a selected dealer-player gives an optional decision; everything else
+  // is settled by the house rules immediately. A state without a dealer (legacy/tests) has
+  // no one to decide, so the house stands automatically.
+  if (isSoft17(dealerCards) && state.dealerPlayer !== null) {
+    return { ...advanced, phase: 'dealer_turn' };
+  }
+  return settleRound(advanced);
+}
+
+/**
+ * Optional dealer decision: draw exactly one card and settle, regardless of the new total.
+ * The phase is entered only for a soft 17, so the dealer can always draw here.
+ */
+export function dealerHit(state: GameState): GameState {
+  if (state.phase !== 'dealer_turn') {
+    throw new BlackjackEngineError('ERR_BLACKJACK_WRONG_PHASE', 'The dealer is not to act');
+  }
+  if (!isSoft17(state.dealer.cards)) {
+    throw new BlackjackEngineError(
+      'ERR_BLACKJACK_INVALID_ACTION',
+      'The dealer may draw only on a soft 17',
+    );
+  }
+
+  const drawn = drawCard(state.deck);
+  const cards = [...state.dealer.cards, drawn.card];
+  return settleRound({
+    ...state,
+    deck: drawn.deck,
+    dealer: { cards, total: handTotal(cards) },
+  });
+}
+
+/** Dealer declines the optional soft-17 card; settle the round with the current hand. */
+export function dealerStand(state: GameState): GameState {
+  if (state.phase !== 'dealer_turn') {
+    throw new BlackjackEngineError('ERR_BLACKJACK_WRONG_PHASE', 'The dealer is not to act');
+  }
+  return settleRound(state);
+}
+
+/**
+ * Test and maintenance helper: finishes a round without asking the dealer-player, standing on
+ * a soft 17. Production code uses `finishPlayerTurns` + `dealerHit`/`dealerStand`.
+ */
+export function finishRound(state: GameState): FinishRoundResult {
+  if (state.phase === 'settled') {
+    return { state, results: roundResults(state.players) };
+  }
+
+  let finished = state;
+  if (finished.phase === 'player_turns') {
+    finished = finishPlayerTurns(finished);
+  }
+  if (finished.phase === 'dealer_turn') {
+    finished = dealerStand(finished);
+  }
+  if (finished.phase !== 'settled') {
+    throw new BlackjackEngineError('ERR_BLACKJACK_WRONG_PHASE', 'There is no round to settle');
+  }
+
+  return { state: finished, results: roundResults(finished.players) };
+}
+
+/** Computes the final player outcomes against the dealer's final hand. */
+function settleRound(state: GameState): GameState {
+  const dealerTotal = handTotal(state.dealer.cards);
+  const dealerBlackjack = isBlackjack(state.dealer.cards);
   const settlements: SettledPlayer[] = state.players.map((player) => {
     const settlement = settlePlayer(player, dealerTotal, dealerBlackjack);
     return { player, outcome: settlement.outcome, net: settlement.net };
@@ -365,22 +457,13 @@ export function finishRound(state: GameState): FinishRoundResult {
     outcome,
     net,
   }));
-  const results = settlements.map(({ player, outcome, net }) => ({
-    userId: player.userId,
-    outcome,
-    net,
-  }));
 
   return {
-    state: {
-      ...state,
-      phase: 'settled',
-      deck,
-      players,
-      dealer: { cards: dealerCards, total: dealerTotal },
-      currentTurnUserId: null,
-    },
-    results,
+    ...state,
+    phase: 'settled',
+    players,
+    dealer: { cards: state.dealer.cards, total: dealerTotal },
+    currentTurnUserId: null,
   };
 }
 
@@ -402,6 +485,7 @@ export function toView(state: GameState): GameView {
       players: [],
       dealerPlayer,
       dealer: { cards: [], total: 0, hidden: false },
+      dealerCanDraw: false,
       currentTurnUserId: null,
       scoreboard,
       rules: state.rules,
@@ -421,6 +505,7 @@ export function toView(state: GameState): GameView {
         total: handTotal(visibleDealerCards),
         hidden: true,
       },
+      dealerCanDraw: false,
       currentTurnUserId: state.currentTurnUserId,
       scoreboard,
       rules: state.rules,
@@ -438,6 +523,7 @@ export function toView(state: GameState): GameView {
       total: handTotal(state.dealer.cards),
       hidden: false,
     },
+    dealerCanDraw: state.phase === 'dealer_turn',
     currentTurnUserId: null,
     scoreboard,
     rules: state.rules,

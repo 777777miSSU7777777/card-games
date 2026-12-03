@@ -404,9 +404,26 @@ async function playTurn(client, label) {
   await next;
 }
 
-async function playRound(client, label) {
+async function playRound(client, label, clients) {
   while (client.state.phase === 'player_turns') {
     await playTurn(client, label);
+  }
+  if (client.state.phase === 'dealer_turn') {
+    const dealer = client.state.dealerPlayer;
+    const dealerClient = clients.find((candidate) => candidate.userId === dealer?.userId);
+    if (dealerClient && dealerClient.ws.readyState === 1) {
+      const settled = client.waitState(
+        (state) => state.phase === 'settled',
+        `${label} dealer decision`,
+      );
+      dealerClient.send('dealer_hit');
+      await settled;
+    } else {
+      await client.waitState(
+        (state) => state.phase === 'settled',
+        `${label} dealer auto-stand`,
+      );
+    }
   }
   return client.state;
 }
@@ -493,7 +510,9 @@ check(
 
 // 4. A starts the round and plays alone; B is the dealer and cannot bet or act.
 const roundOne = a.waitState(
-  (state) => state.round === 1 && (state.phase === 'player_turns' || state.phase === 'settled'),
+  (state) =>
+    state.round === 1 &&
+    (state.phase === 'player_turns' || state.phase === 'dealer_turn' || state.phase === 'settled'),
   'round 1 start',
 );
 a.send('start_round');
@@ -509,7 +528,7 @@ check(
   'round 1: dealer hand is hidden during player turns',
   state.phase !== 'player_turns' || (state.dealer.hidden === true && state.dealer.cards.length === 1),
 );
-state = await playRound(a, 'A');
+state = await playRound(a, 'A', [a, b]);
 const bankB = state.dealerPlayer.score;
 check(
   'round 1 settled: dealer bank B = -sum(player.net)',
@@ -554,7 +573,9 @@ check(
 
 // 7. B starts the next round as a player while A deals; the banks are per user.
 const roundTwo = b.waitState(
-  (s) => s.round === 2 && (s.phase === 'player_turns' || s.phase === 'settled'),
+  (s) =>
+    s.round === 2 &&
+    (s.phase === 'player_turns' || s.phase === 'dealer_turn' || s.phase === 'settled'),
   'round 2 start',
 );
 b.send('start_round');
@@ -565,7 +586,7 @@ check(
     !state.scoreboard.some((entry) => entry.userId === a.userId) &&
     state.players.length === 1,
 );
-state = await playRound(b, 'B');
+state = await playRound(b, 'B', [a, b]);
 const bankA = state.dealerPlayer.score;
 check(
   'round 2 settled: dealer bank A = -sum(player.net)',
@@ -597,7 +618,9 @@ b.close();
 await bClosed;
 await delay(200);
 const roundThree = a.waitState(
-  (s) => s.round === 3 && (s.phase === 'player_turns' || s.phase === 'settled'),
+  (s) =>
+    s.round === 3 &&
+    (s.phase === 'player_turns' || s.phase === 'dealer_turn' || s.phase === 'settled'),
   'round 3 start with offline dealer',
 );
 a.send('start_round');
@@ -606,7 +629,7 @@ check(
   'offline dealer: round starts without B and B stays out of players',
   state.players.length === 1 && state.players[0].userId === a.userId,
 );
-state = await playRound(a, 'A');
+state = await playRound(a, 'A', [a, b]);
 check(
   'offline dealer: bank B grew by -sum(player.net) of round 3',
   state.dealerPlayer.score === bankB + -sumNet(state.players),
@@ -652,6 +675,10 @@ docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
   `dealerPlayer {"userId": B, "name": ..., "score": 0}`, а `players` и `scoreboard` пусты;
 - раунд 1 играет только A: B-дилер не в `players` и не в `scoreboard`, у дилера в
   `player_turns` ровно одна открытая карта и `hidden: true` (закрытой карты в JSON нет);
+- если после обязательного добора дилер стоит на soft 17, появляется `dealer_turn`:
+  `dealer.hidden: false`, `dealerCanDraw: true`; драйвер как онлайн-дилер отправляет
+  `dealer_hit` и получает `settled` с одной дополнительной картой. Если дилер офлайн, сервер
+  авто-стоит его, и наблюдается сразу `settled`;
 - после завершения хода A (`stand` или сразу при блэкджеке) — `phase: "settled"`,
   `dealer.hidden: false` со всеми картами, у A заполнены `outcome` и `net`, банк B равен
   `-sum(player.net)` (при `net = -10` банк `+10`), в `scoreboard` только A;
@@ -842,7 +869,8 @@ npm run infra:down
 | `GET /rooms/:id/blackjack` отвечает `409 ERR_BLACKJACK_NOT_BLACKJACK` | комната существует, но её `game` — не `blackjack`; стол есть только у комнат blackjack |
 | `GET /rooms/:id/blackjack` или `/health` отвечают `503` | Redis недоступен; проверьте `npm run infra:ps` и `npm run infra:logs`; WebSocket в этом случае закрывается кодом `1011` |
 | WebSocket блекджека закрывается с кодом `4401` | не прошла авторизация (невалидный/просроченный токен, чужая комната, игра не blackjack или не отправлен `auth` за 10 с) либо доступ отозван после leave/kick/delete; причина — в кадре `error` (`ERR_UNAUTHORIZED`, `ERR_ROOM_NOT_FOUND`, `ERR_BLACKJACK_NOT_BLACKJACK`) |
-| WebSocket присылает `ERR_BLACKJACK_NOT_YOUR_TURN` / `ERR_BLACKJACK_WRONG_PHASE` | действие отправлено не в свой ход или не в `player_turns`; `set_dealer`/`start_round` — во время раунда; ход показывает `currentTurnUserId` в `GameView` |
+| WebSocket присылает `ERR_BLACKJACK_NOT_YOUR_TURN` / `ERR_BLACKJACK_WRONG_PHASE` | действие отправлено не в свой ход/не в `player_turns`; `set_dealer`/`start_round` — во время раунда; `dealer_hit`/`dealer_stand` — не в `dealer_turn` или не выбранным дилером. Текущий ход показывает `currentTurnUserId`; в `dealer_turn` `dealerCanDraw: true` |
+| стол завис в `dealer_turn` | дилер онлайн и ещё не нажал «Добрать»/«Хватит» — это ожидаемо, таймаута нет; если дилер офлайн, сервер авто-стоит его. Смена дилера в этой фазе запрещена |
 | WebSocket присылает `ERR_BLACKJACK_DEALER_REQUIRED` | владелец ещё не выбрал дилера или выбранный дилер вышел/исключён из комнаты; выберите дилера заново кадром `set_dealer` |
 | WebSocket присылает `ERR_BLACKJACK_DEALER_FORBIDDEN` | `set_dealer` отправил не владелец комнаты — выбирать дилера может только он |
 | WebSocket присылает `ERR_BLACKJACK_INVALID_DEALER` | `set_dealer` с `userId` пользователя, которого нет среди участников комнаты |

@@ -100,6 +100,7 @@ export const ru = {
   'blackjack.round': 'Раунд {{round}}',
   'blackjack.phase.lobby': 'Лобби',
   'blackjack.phase.playerTurns': 'Игроки ходят',
+  'blackjack.phase.dealerTurn': 'Ход дилера',
   'blackjack.phase.settled': 'Раунд завершён',
   'blackjack.dealer.title': 'Дилер',
   'blackjack.dealer.selectLabel': 'Дилер',
@@ -110,6 +111,9 @@ export const ru = {
     'Выбранный дилер больше не в комнате. Выберите другого, чтобы начать раунд.',
   'blackjack.dealer.bank': 'Банк дилера: {{bank}}',
   'blackjack.dealer.currentUser': 'Вы дилер',
+  'blackjack.dealer.soft17Hint':
+    'У дилера мягкие 17: можно добрать одну карту или сказать «Хватит». После добора ход завершается.',
+  'blackjack.dealer.waitingForDealer': 'Дилер решает: добрать на мягкой руке или сказать «Хватит»…',
   'blackjack.dealer.empty': 'Карты ещё не разданы.',
   'blackjack.dealer.visibleTotal': 'Сумма открытых карт: {{total}}',
   'blackjack.total': 'Сумма: {{total}}',
@@ -143,6 +147,8 @@ export const ru = {
   'blackjack.action.hit': 'Взять',
   'blackjack.action.stand': 'Хватит',
   'blackjack.action.double': 'Удвоить',
+  'blackjack.action.dealerHit': 'Добрать',
+  'blackjack.action.dealerStand': 'Хватит',
   'blackjack.error.dismiss': 'Скрыть сообщение',
 
   'errors.title': 'Ошибка',

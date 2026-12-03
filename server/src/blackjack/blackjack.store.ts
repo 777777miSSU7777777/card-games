@@ -95,7 +95,7 @@ function normalizeLegacyState(value: unknown): unknown {
   return normalized;
 }
 
-const PHASES: readonly Phase[] = ['lobby', 'player_turns', 'settled'];
+const PHASES: readonly Phase[] = ['lobby', 'player_turns', 'dealer_turn', 'settled'];
 const PLAYER_STATUSES: readonly PlayerStatus[] = ['playing', 'stood', 'bust', 'blackjack'];
 const OUTCOMES: readonly HandOutcome[] = ['win', 'lose', 'push', 'blackjack'];
 

@@ -102,6 +102,7 @@ export const en: Record<MessageKey, string> = {
   'blackjack.round': 'Round {{round}}',
   'blackjack.phase.lobby': 'Lobby',
   'blackjack.phase.playerTurns': 'Player turns',
+  'blackjack.phase.dealerTurn': 'Dealer turn',
   'blackjack.phase.settled': 'Round settled',
   'blackjack.dealer.title': 'Dealer',
   'blackjack.dealer.selectLabel': 'Dealer',
@@ -112,6 +113,9 @@ export const en: Record<MessageKey, string> = {
     'The selected dealer is no longer in the room. Choose another one to start a round.',
   'blackjack.dealer.bank': 'Dealer bank: {{bank}}',
   'blackjack.dealer.currentUser': 'You are the dealer',
+  'blackjack.dealer.soft17Hint':
+    'The dealer has a soft 17: draw one card or stand. The turn ends after a draw.',
+  'blackjack.dealer.waitingForDealer': 'The dealer is deciding: draw on the soft hand or stand…',
   'blackjack.dealer.empty': 'The cards have not been dealt yet.',
   'blackjack.dealer.visibleTotal': 'Visible cards total: {{total}}',
   'blackjack.total': 'Total: {{total}}',
@@ -145,6 +149,8 @@ export const en: Record<MessageKey, string> = {
   'blackjack.action.hit': 'Hit',
   'blackjack.action.stand': 'Stand',
   'blackjack.action.double': 'Double',
+  'blackjack.action.dealerHit': 'Draw',
+  'blackjack.action.dealerStand': 'Stand',
   'blackjack.error.dismiss': 'Dismiss message',
 
   'errors.title': 'Error',

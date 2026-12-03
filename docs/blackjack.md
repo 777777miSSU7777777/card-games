@@ -16,7 +16,8 @@ Mobile и другие игры вне scope.
 - одна колода 52 карты, перемешивание на каждый раунд;
 - фиксированная ставка 10, `double` повышает её до 20;
 - `hit`, `stand`, `double`; без split, insurance и surrender;
-- дилер стоит на любых 17; блэкджек платит 3:2, обычная победа 1:1, push 0;
+- дилер добирает до 17, а на мягких 17 дилер-игрок может добрать одну карту или сказать
+  «Хватит»; блэкджек платит 3:2, обычная победа 1:1, push 0;
 - баланса нет: играющие копят scoreboard (сумма net по раундам), у каждого дилера отдельный
   счёт банка (`dealerScores`), который не входит в scoreboard;
 - realtime — WebSocket, плюс HTTP-снимок состояния;
@@ -66,9 +67,11 @@ Mobile и другие игры вне scope.
 |---|---|---|
 | `lobby` | Игра ещё не начиналась; `round = 0`, рук нет; дилер может быть уже выбран | `set_dealer`, `start_round` |
 | `player_turns` | Идёт раунд, игроки ходят по очереди | `hit`, `stand`, `double` |
+| `dealer_turn` | Игроки закончили, карты дилера раскрыты, у дилера soft 17 | `dealer_hit`, `dealer_stand` |
 | `settled` | Раунд рассчитан, карты дилера раскрыты | `set_dealer`, `start_round` для следующего раунда |
 
-Цикл: `lobby → player_turns → settled → player_turns → …`. Из `settled` можно сразу начать
+Цикл: `lobby → player_turns → dealer_turn? → settled → …`. `dealer_turn` появляется только
+если после обязательного добора у дилера осталась мягкая 17. Из `settled` можно сразу начать
 следующий раунд. Обратно в `lobby` игра возвращается только при смене дилера в `settled`
 (§2.7) или при потере состояния в Redis.
 
@@ -99,18 +102,21 @@ Mobile и другие игры вне scope.
   `player_turns`.
 - Игрок с естественным блэкджеком получает статус `blackjack` и не ходит.
   `currentTurnUserId` — первый по порядку игрок со статусом `playing`. Если игроков со
-  статусом `playing` нет (например, у всех блэкджек), дилер доигрывает и раунд сразу переходит
-  в `settled`; банк дилера начисляется в этот же момент (§2.8).
+  статусом `playing` нет (например, у всех блэкджек), дилер сразу переходит к своему ходу:
+  обязательный добор до 17, затем при soft 17 — `dealer_turn`, иначе `settled`. Банк дилера
+  начисляется только в `settled` (§2.8).
 - Участник, подключившийся после старта, — наблюдатель: он видит состояние, но не входит в
   текущий раунд и не может делать ходы; из `settled` он может начать следующий раунд.
-- Повторный `start_round` в `player_turns` — `ERR_BLACKJACK_WRONG_PHASE`.
+- Повторный `start_round` в `player_turns` или `dealer_turn` — `ERR_BLACKJACK_WRONG_PHASE`.
 - Порядок проверок `start_round`: фаза → выбранный дилер → подключённые не-дилеры → лимит
   играющих.
 
 ### 2.5 Очередь и действия игрока
 
 - `currentTurnUserId` — первый по порядку игрок со статусом `playing`. После каждого
-  действия ход переходит к следующему `playing`; когда таких нет, дилер доигрывает раунд.
+  действия ход переходит к следующему `playing`; когда таких нет, сервер раскрывает дилера,
+  делает обязательный добор до 17 и при soft 17 переходит в `dealer_turn`, иначе сразу
+  рассчитывает раунд.
 - `hit` — игрок получает одну карту:
   - сумма > 21 → статус `bust`, ход завершается;
   - сумма = 21 → статус `stood` (это не блэкджек), ход завершается;
@@ -125,14 +131,23 @@ Mobile и другие игры вне scope.
 
 ### 2.6 Дилер
 
-- Дилер — выбранный участник комнаты (§2.7). Он не ставит и не ходит: сервер ведёт его руку
-  как руку дома по тем же правилам, в том числе когда сам участник офлайн. Дилер не входит
-  в `players` и его `net` не участвует в общем scoreboard.
-- Когда у игроков не осталось статуса `playing`, дилер добирает карты, пока его сумма
-  меньше `DEALER_STANDS_ON = 17`, и стоит на любых 17 (включая soft 17). Больше 21 — bust.
-- Дилер доигрывает всегда, даже если все игроки уже bust или у всех блэкджек.
-- Закрытая карта дилера не показывается и не влияет на публичное состояние до `settled`.
-  «Подглядывания» (peek) и insurance нет: блэкджек дилера выясняется при расчёте раунда.
+- Дилер — выбранный участник комнаты (§2.7). Он не ставит и не играет как обычный игрок:
+  сервер ведёт руку дома, но на мягких 17 решает сам дилер. Дилер не входит в `players` и
+  его `net` не участвует в общем scoreboard.
+- Когда у игроков не осталось статуса `playing`, сервер раскрывает карты дилера и
+  **обязательно** добирает, пока сумма меньше `DEALER_STANDS_ON = 17`. Больше 21 — bust.
+- Если после обязательного добора сумма дилера равна 17 и рука мягкая (туз всё ещё считается
+  за 11), игра переходит в `dealer_turn`: выбранный дилер-игрок может:
+  - `dealer_hit` — добрать **ровно одну** карту; после неё автоматический `stand` и расчёт,
+    даже если новая сумма меньше 17 или снова мягкая;
+  - `dealer_stand` — отказаться и рассчитать раунд на текущих 17.
+- На любой другой сумме (жёсткие 17, 18–21, bust) дилер не получает выбора и сразу
+  рассчитывает раунд. Soft 18–21 не даёт опции.
+- Если дилер офлайн в момент `dealer_turn`, сервер автоматически делает `dealer_stand`;
+  онлайн-дилер ждёт без таймаута.
+- Закрытая карта дилера показывается только в `dealer_turn` и `settled`; в `player_turns`
+  публичное состояние содержит только первую карту. «Подглядывания» (peek) и insurance нет:
+  блэкджек дилера выясняется при расчёте.
 - Блэкджек дилера — ровно две карты с суммой 21.
 
 ### 2.7 Выбор игрока-дилера
@@ -140,7 +155,8 @@ Mobile и другие игры вне scope.
 - Дилер выбирается владельцем комнаты (`room.role === 'owner'`) кадром `set_dealer` с
   `userId` любого участника комнаты, включая самого владельца. Выбранный участник может быть
   офлайн: подключение не требуется.
-- Выбор разрешён только в `lobby` и `settled`; в `player_turns` — `ERR_BLACKJACK_WRONG_PHASE`.
+- Выбор разрешён только в `lobby` и `settled`; в `player_turns` и `dealer_turn` —
+  `ERR_BLACKJACK_WRONG_PHASE`.
 - Не-владелец получает `ERR_BLACKJACK_DEALER_FORBIDDEN`. `userId`, которого нет среди
   участников комнаты, — `ERR_BLACKJACK_INVALID_DEALER`. Невалидный payload (нет `userId`,
   это не строка или не uuid) — `ERR_BLACKJACK_INVALID_ACTION`.
@@ -174,8 +190,9 @@ Mobile и другие игры вне scope.
   `-sum(player.net)` по всем играющим раунда. Если игроки в сумме выиграли 15, банк дилера
   уменьшается на 15; если проиграли 20 — увеличивается на 20; push не меняет банк.
   Отрицательный банк допустим.
-- Начисление происходит ровно один раз за раунд — при переходе в `settled`, включая
-  немедленный расчёт, когда у всех игроков блэкджек.
+- Начисление происходит ровно один раз за раунд — при переходе в `settled`. Если у всех
+  игроков блэкджек, раунд может сразу перейти в `dealer_turn`; банк начисляется после
+  решения дилера (или его авто-stand).
 - Банк дилера не входит в `scoreboard` и не отображается в нём; в `GameView` он доступен как
   `dealerPlayer.score` (`0`, если банка ещё нет).
 - Банк не зависит от scoreboard-счёта пользователя: если дилер раньше играл как игрок, у него
@@ -219,9 +236,10 @@ Mobile и другие игры вне scope.
   проверке/подключении текущий отключённый игрок авто-стоится.
 - Авто-stand из-за отключения необратим: после переподключения игрок получает актуальный
   снимок и продолжает со следующего раунда (или действует, если его ход ещё не наступил).
-- Отключение дилера-участника не влияет на игру: дилер не ходит, его рука ведётся сервером,
-  авто-stand применяется только к играющим. Дилер может быть офлайн как на момент выбора,
-  так и на момент старта раунда.
+- Отключение дилера-участника в `dealer_turn` автоматически делает `dealer_stand` и
+  рассчитывает раунд; если дилер офлайн к началу `dealer_turn`, сервер также не ждёт.
+  Онлайн-дилер в `dealer_turn` ждёт своего решения без таймаута. Дилер может быть офлайн на
+  момент выбора, старта раунда и решения.
 - Раунд может дойти до `settled` без подключённых сокетов; broadcast уходит только тем, кто
   подключён. Состояние при этом сохраняется в Redis.
 - После рестарта сервера сокеты рвутся, presence очищается, но раунд, счёт, scoreboard,
@@ -298,6 +316,7 @@ Mobile и другие игры вне scope.
     "total": 9,
     "hidden": true
   },
+  "dealerCanDraw": false,
   "currentTurnUserId": "7c1e2d3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
   "scoreboard": [
     {
@@ -329,16 +348,18 @@ Mobile и другие игры вне scope.
 |---|---|---|
 | `roomId` | `string` (uuid) | Комната, к которой относится состояние |
 | `round` | `number` | Номер раунда; `0` в свежем lobby, затем 1, 2, … |
-| `phase` | `Phase` | `lobby` \| `player_turns` \| `settled` |
+| `phase` | `Phase` | `lobby` \| `player_turns` \| `dealer_turn` \| `settled` |
 | `players` | `PlayerState[]` | Играющие текущего раунда в порядке хода; дилера здесь нет, в `lobby` пусто |
 | `dealerPlayer` | `DealerPlayerView \| null` | Выбранный дилер и его банк; `null`, если дилер не выбран |
-| `dealer` | `DealerState` | Открытые карты дилера; в `player_turns` без закрытой |
-| `currentTurnUserId` | `string \| null` | Чей ход; `null` в `lobby` и `settled` |
+| `dealer` | `DealerState` | Открытые карты дилера; в `player_turns` без закрытой, в `dealer_turn`/`settled` полностью |
+| `dealerCanDraw` | `boolean` | `true` только в `dealer_turn`: дилер может добрать одну карту или сказать «Хватит» |
+| `currentTurnUserId` | `string \| null` | Чей ход; `null` в `lobby`, `dealer_turn` и `settled` |
 | `scoreboard` | `ScoreboardEntry[]` | Накопленный счёт играющих, отсортирован по убыванию; без текущего дилера |
 | `rules` | `GameRules` | Правила MVP, одинаковые для всех |
 
 `dealerPlayer` всегда присутствует в ответах сервера: `null` в свежем `lobby` или выбранный
-дилер с банком.
+дилер с банком. В `dealer_turn` `dealer.hidden` равен `false`, карты дилера приходят полностью,
+`dealerCanDraw` равен `true`, а `currentTurnUserId` остаётся `null`.
 
 ### 3.2 `Card`
 
@@ -595,6 +616,8 @@ interface DealerPlayerView {
 | `hit` | `{}` | Свой ход в `player_turns` |
 | `stand` | `{}` | Свой ход в `player_turns` |
 | `double` | `{}` | Свой ход, ровно две карты, не блэкджек |
+| `dealer_hit` | `{}` | `dealer_turn`, выбранный дилер добирает ровно одну карту |
+| `dealer_stand` | `{}` | `dealer_turn`, выбранный дилер отказывается от добора |
 
 Примеры:
 
@@ -605,6 +628,8 @@ interface DealerPlayerView {
 { "event": "hit", "data": {} }
 { "event": "stand", "data": {} }
 { "event": "double", "data": {} }
+{ "event": "dealer_hit", "data": {} }
+{ "event": "dealer_stand", "data": {} }
 ```
 
 Неизвестные поля объекта игнорируются. Неизвестный `event` или невалидный JSON →
@@ -613,6 +638,8 @@ interface DealerPlayerView {
 состояние. Порядок проверок:
 
 - для игрового действия: фаза → очередь → правило double;
+- для `dealer_hit`/`dealer_stand`: `dealer_turn` (`WRONG_PHASE`) → актор является выбранным
+  дилером (`NOT_YOUR_TURN`); `dealer_hit` дополнительно требует `dealerCanDraw`;
 - для `set_dealer`: фаза (`WRONG_PHASE`) → владелец комнаты (`DEALER_FORBIDDEN`) → участник
   комнаты (`INVALID_DEALER`);
 - для `start_round`: фаза (`WRONG_PHASE`) → выбранный дилер (`DEALER_REQUIRED`) → наличие
@@ -630,7 +657,7 @@ interface DealerPlayerView {
 
 ```json
 { "type": "auth_ok", "data": { "userId": "<uuid>" } }
-{ "type": "state", "data": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "currentTurnUserId": null, "scoreboard": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
+{ "type": "state", "data": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "scoreboard": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
 { "type": "error", "data": { "code": "ERR_BLACKJACK_WRONG_PHASE", "message": "Round is already in progress" } }
 ```
 
@@ -657,7 +684,7 @@ interface DealerPlayerView {
 Успех — `200`:
 
 ```json
-{ "game": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "currentTurnUserId": null, "scoreboard": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
+{ "game": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "scoreboard": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
 ```
 
 - Ответ содержит те же поля `GameView`, что и `state`-кадр, включая `dealerPlayer`
@@ -682,9 +709,9 @@ interface DealerPlayerView {
 | Код | Где | Когда |
 |---|---|---|
 | `ERR_BLACKJACK_NOT_BLACKJACK` | WS auth, HTTP `409` | Операция над комнатой другой игры |
-| `ERR_BLACKJACK_WRONG_PHASE` | WS | `start_round`/`set_dealer` в `player_turns`; `hit`/`stand`/`double` не в `player_turns` |
-| `ERR_BLACKJACK_NOT_YOUR_TURN` | WS | Ход не принадлежит игроку (включая наблюдателя) |
-| `ERR_BLACKJACK_INVALID_ACTION` | WS | Невалидный `data`, повторный `auth`, не-`auth` до авторизации |
+| `ERR_BLACKJACK_WRONG_PHASE` | WS | `start_round`/`set_dealer` в `player_turns` или `dealer_turn`; `hit`/`stand`/`double` не в `player_turns`; `dealer_hit`/`dealer_stand` не в `dealer_turn` |
+| `ERR_BLACKJACK_NOT_YOUR_TURN` | WS | Ход не принадлежит игроку (включая наблюдателя); `dealer_hit`/`dealer_stand` отправил не выбранный дилер |
+| `ERR_BLACKJACK_INVALID_ACTION` | WS | Невалидный `data`, повторный `auth`, не-`auth` до авторизации, `dealer_hit` без soft 17 |
 | `ERR_BLACKJACK_DOUBLE_NOT_ALLOWED` | WS | `double` не на первых двух картах, на блэкджеке или не в статусе `playing` |
 | `ERR_BLACKJACK_DEALER_REQUIRED` | WS | `start_round` без выбранного дилера или выбранный дилер больше не участник комнаты |
 | `ERR_BLACKJACK_DEALER_FORBIDDEN` | WS | `set_dealer` от пользователя, который не владелец комнаты |
@@ -700,6 +727,8 @@ interface DealerPlayerView {
 (`WRONG_PHASE`) → специфичная проверка события:
 
 - игровое действие: очередь (`NOT_YOUR_TURN`) → правило double (`DOUBLE_NOT_ALLOWED`);
+- `dealer_hit`/`dealer_stand`: актор — выбранный дилер (`NOT_YOUR_TURN`) → `dealer_hit`
+  дополнительно требует soft 17 (`INVALID_ACTION`);
 - `set_dealer`: владелец (`DEALER_FORBIDDEN`) → участник комнаты (`INVALID_DEALER`);
 - `start_round`: выбранный дилер (`DEALER_REQUIRED`) → подключённые не-дилеры
   (`NO_PLAYERS`) → лимит 12 играющих (`TABLE_FULL`).
@@ -712,9 +741,11 @@ interface DealerPlayerView {
   дилера (`dealerScores`) в состоянии игры.
 - Нет split, insurance, surrender, нескольких колод, side bets и «подглядывания» дилера.
 - Дилер — только участник комнаты; выбирает его только владелец и только в `lobby`/`settled`.
-  Дилер не ставит и не играет, его рука ведётся сервером (стоит на 17); дилер может быть
-  офлайн. Смена дилера в `settled` возвращает просмотр раунда в `lobby` (номер раунда,
-  scoreboard и банки сохраняются).
+  Дилер не ставит и не играет как игрок; сервер ведёт руку до 17, а на soft 17 дилер-игрок
+  может добрать ровно одну карту или сказать «Хватит». Дилер может быть офлайн: тогда
+  `dealer_turn` автоматически завершается `stand`; онлайн-дилер ждёт без таймаута. Смена
+  дилера в `settled` возвращает просмотр раунда в `lobby` (номер раунда, scoreboard и банки
+  сохраняются).
 - За столом максимум 12 играющих, дилер не считается: 12 × 2 + 2 = 26 карт на раздачу и
   26 карт резерва; при 13+ подключённых не-дилерах — `ERR_BLACKJACK_TABLE_FULL`, при
   исчерпании резерва — `ERR_BLACKJACK_DECK_EXHAUSTED`. Исчерпание резерва — защитный редкий
@@ -722,7 +753,9 @@ interface DealerPlayerView {
   восстановление — только TTL/рестарт Redis.
 - Scoreboard и `dealerScores` не пишутся в PostgreSQL и живут не дольше TTL состояния
   (24 часа с последней записи).
-- Нет grace-периода на переподключение: отключение играющего в свой ход сразу авто-стоит его.
+- Нет grace-периода на переподключение: отключение играющего в свой ход сразу авто-стоит
+  его; отключение дилера в `dealer_turn` сразу авто-стоит дилера. Для онлайн-дилера нет
+  таймаута решения.
 - Наблюдатели не могут действовать в текущем раунде; они могут начать следующий из `settled`.
 - Leave/kick/delete комнаты во время раунда не меняют состав текущего раунда; открытые
   WebSocket-соединения немедленно отзываются (error `ERR_ROOM_NOT_FOUND` + close `4401`).

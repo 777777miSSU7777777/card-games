@@ -7,11 +7,15 @@ import {
   cardValue,
   createDeck,
   type DealRoundContext,
+  dealerHit,
   dealerScoreOf,
+  dealerStand,
   dealRound,
+  finishPlayerTurns,
   finishRound,
   handTotal,
   isBlackjack,
+  isSoft17,
   type RandomInt,
   type RoundPlayerInput,
   shuffleDeck,
@@ -775,4 +779,151 @@ test('dealer stands on DEALER_STANDS_ON and the constant matches the rules', () 
   assert.equal(BLACKJACK_RULES.dealerStandsOn, DEALER_STANDS_ON);
   assert.equal(BLACKJACK_RULES.bet, BET);
   assert.equal(BLACKJACK_RULES.doubleBet, 20);
+});
+
+test('isSoft17 detects only 17s where an ace is still counted as 11', () => {
+  assert.equal(isSoft17([card('A'), card('6')]), true);
+  assert.equal(isSoft17([card('A'), card('A'), card('5')]), true);
+  assert.equal(isSoft17([card('A'), card('3'), card('3')]), true);
+  assert.equal(isSoft17([card('10'), card('7')]), false);
+  assert.equal(isSoft17([card('A'), card('7')]), false);
+  assert.equal(isSoft17([card('A'), card('5'), card('2')]), false);
+});
+
+test('finishPlayerTurns pauses on soft 17 for the dealer-player decision', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })],
+    dealerPlayer: DEALER,
+    dealer: makeDealer([card('A', 'spades'), card('6', 'hearts')]),
+    currentTurnUserId: null,
+  });
+
+  const next = finishPlayerTurns(state);
+  assert.equal(next.phase, 'dealer_turn');
+  assert.equal(next.currentTurnUserId, null);
+  assert.equal(next.dealer.total, 17);
+  assert.equal(isSoft17(next.dealer.cards), true);
+
+  const view = toView(next);
+  assert.equal(view.phase, 'dealer_turn');
+  assert.equal(view.dealerCanDraw, true);
+  assert.equal(view.dealer.hidden, false);
+  assert.deepEqual(
+    view.dealer.cards.map((item) => item.rank),
+    ['A', '6'],
+  );
+});
+
+test('finishPlayerTurns auto-draws to a soft 17 and then pauses', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })],
+    dealerPlayer: DEALER,
+    dealer: makeDealer([card('A', 'spades'), card('5', 'hearts')]), // soft 16
+    deck: [card('A', 'clubs')], // becomes soft 17
+    currentTurnUserId: null,
+  });
+
+  const next = finishPlayerTurns(state);
+  assert.equal(next.phase, 'dealer_turn');
+  assert.equal(next.dealer.cards.length, 3);
+  assert.equal(next.dealer.total, 17);
+  assert.equal(isSoft17(next.dealer.cards), true);
+  assert.equal(next.deck.length, 0);
+});
+
+test('a non-soft 17 settles without a dealer decision', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })],
+    dealerPlayer: DEALER,
+    dealer: makeDealer([card('10', 'spades'), card('7', 'hearts')]), // hard 17
+    currentTurnUserId: null,
+  });
+
+  const next = finishPlayerTurns(state);
+  assert.equal(next.phase, 'settled');
+  assert.equal(toView(next).dealerCanDraw, false);
+  assert.equal(toView(next).dealer.hidden, false);
+});
+
+test('dealerStand settles a soft 17 at 17 against the players', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })], // 18
+    dealerPlayer: DEALER,
+    dealer: makeDealer([card('A', 'spades'), card('6', 'hearts')]), // soft 17
+    currentTurnUserId: null,
+  });
+
+  const settled = dealerStand(finishPlayerTurns(state));
+  assert.equal(settled.phase, 'settled');
+  assert.equal(settled.dealer.total, 17);
+  assert.equal(playerById(settled, 'user-1').outcome, 'win');
+  assert.equal(playerById(settled, 'user-1').net, 10);
+});
+
+test('dealerHit draws exactly one card and auto-stands, even below 17', () => {
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })], // 18
+    dealerPlayer: DEALER,
+    dealer: makeDealer([card('A', 'spades'), card('6', 'hearts')]), // soft 17
+    deck: [card('6', 'clubs')], // A+6+6 = 13
+    currentTurnUserId: null,
+  });
+
+  const settled = dealerHit(finishPlayerTurns(state));
+  assert.equal(settled.phase, 'settled');
+  assert.equal(settled.dealer.cards.length, 3);
+  assert.equal(settled.dealer.total, 13);
+  assert.equal(settled.deck.length, 0);
+  assert.equal(playerById(settled, 'user-1').outcome, 'win');
+  assert.equal(playerById(settled, 'user-1').net, 10);
+});
+
+test('dealerHit is rejected outside the dealer turn and settles from soft 17', () => {
+  const soft17 = finishPlayerTurns(
+    makeState({
+      players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })],
+      dealerPlayer: DEALER,
+      dealer: makeDealer([card('A', 'spades'), card('6', 'hearts')]),
+      deck: [card('10', 'clubs')], // A+6+10 = 17 with the ace counted as 1
+      currentTurnUserId: null,
+    }),
+  );
+
+  expectEngineError('ERR_BLACKJACK_WRONG_PHASE', () =>
+    dealerHit(makeState({ phase: 'player_turns' })),
+  );
+  expectEngineError('ERR_BLACKJACK_WRONG_PHASE', () =>
+    dealerStand(makeState({ phase: 'settled' })),
+  );
+  assert.equal(dealerHit(soft17).dealer.total, 17);
+});
+
+test('a soft 17 without a selected dealer settles without a dealer_turn', () => {
+  const next = finishPlayerTurns(
+    makeState({
+      players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })],
+      dealer: makeDealer([card('A', 'spades'), card('6', 'hearts')]),
+      currentTurnUserId: null,
+    }),
+  );
+
+  assert.equal(next.phase, 'settled');
+  assert.equal(next.dealer.total, 17);
+});
+
+test('toView reports dealerCanDraw only in dealer_turn', () => {
+  const playerTurns = makeState({
+    players: [makePlayer('user-1', [card('10'), card('8')])],
+    dealerPlayer: DEALER,
+    dealer: makeDealer([card('A'), card('6')]),
+    currentTurnUserId: 'user-1',
+  });
+  assert.equal(toView(playerTurns).dealerCanDraw, false);
+
+  const dealerTurn = finishPlayerTurns({
+    ...playerTurns,
+    players: [makePlayer('user-1', [card('10'), card('8')], { status: 'stood' })],
+    currentTurnUserId: null,
+  });
+  assert.equal(toView(dealerTurn).dealerCanDraw, true);
 });

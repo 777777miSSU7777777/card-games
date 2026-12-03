@@ -281,7 +281,9 @@ export class BlackjackGateway
       event !== 'start_round' &&
       event !== 'hit' &&
       event !== 'stand' &&
-      event !== 'double'
+      event !== 'double' &&
+      event !== 'dealer_hit' &&
+      event !== 'dealer_stand'
     ) {
       this.sendError(context, 'ERR_BLACKJACK_UNKNOWN_EVENT', 'Unknown event');
       return;
@@ -308,10 +310,16 @@ export class BlackjackGateway
     }
 
     try {
-      const view =
-        event === 'start_round'
-          ? await this.blackjackService.startRound(user, roomId, this.connectedUserIds(roomId))
-          : await this.blackjackService.act(user, roomId, event);
+      let view: GameView;
+      if (event === 'start_round') {
+        view = await this.blackjackService.startRound(user, roomId, this.connectedUserIds(roomId));
+      } else if (event === 'dealer_hit') {
+        view = await this.blackjackService.dealerHit(user, roomId);
+      } else if (event === 'dealer_stand') {
+        view = await this.blackjackService.dealerStand(user, roomId);
+      } else {
+        view = await this.blackjackService.act(user, roomId, event);
+      }
       const finalView = await this.resolveDisconnectedTurns(roomId, view);
       this.broadcastState(roomId, finalView);
     } catch (error) {
@@ -320,12 +328,28 @@ export class BlackjackGateway
   }
 
   /**
-   * After every transition, disconnected players whose turn has arrived are auto-stood.
-   * Each step is persisted by the service, so a later reconnect sees the resulting state.
+   * After every transition, disconnected players whose turn has arrived are auto-stood. The
+   * same rule applies to the dealer-player in `dealer_turn`: an offline dealer auto-stands,
+   * while an online dealer may take as long as needed. Each step is persisted by the service,
+   * so a later reconnect sees the resulting state.
    */
   private async resolveDisconnectedTurns(roomId: string, initialView: GameView): Promise<GameView> {
     let view = initialView;
     for (let step = 0; step < MAX_AUTO_STAND_STEPS; step += 1) {
+      if (view.phase === 'dealer_turn') {
+        const dealerUserId = view.dealerPlayer?.userId;
+        if (dealerUserId === undefined || this.isConnected(roomId, dealerUserId)) {
+          return view;
+        }
+
+        const updated = await this.blackjackService.setConnected(roomId, dealerUserId, false);
+        if (!updated) {
+          return view;
+        }
+        view = updated;
+        continue;
+      }
+
       const userId = view.currentTurnUserId;
       if (view.phase !== 'player_turns' || userId === null || this.isConnected(roomId, userId)) {
         return view;

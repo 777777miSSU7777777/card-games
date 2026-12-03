@@ -52,7 +52,7 @@ export const AUTH_TIMEOUT_MS = 10000;
 export const AUTH_FAILED_CLOSE_CODE = 4401;
 
 /** Round lifecycle of a room's game. */
-export type Phase = 'lobby' | 'player_turns' | 'settled';
+export type Phase = 'lobby' | 'player_turns' | 'dealer_turn' | 'settled';
 
 /** Public status of a player's hand. */
 export type PlayerStatus = 'playing' | 'stood' | 'bust' | 'blackjack';
@@ -94,9 +94,9 @@ export interface ScoreboardEntry {
 
 /**
  * Room member selected by the room owner to deal the next rounds. The selected user does not
- * bet or act: the server plays the dealer hand to `DEALER_STANDS_ON` like a house dealer, even
- * while that user is offline. Only a room member can be selected; the selection becomes invalid
- * as soon as the user leaves or is kicked from the room.
+ * bet; the server plays the dealer hand to `DEALER_STANDS_ON`, and a soft 17 pauses in
+ * `dealer_turn` so that the user can draw one optional card or stand. Only a room member can be
+ * selected; the selection becomes invalid as soon as the user leaves or is kicked from the room.
  */
 export interface DealerPlayer {
   readonly userId: string;
@@ -152,14 +152,20 @@ export interface GameView {
   readonly dealerPlayer: DealerPlayerView | null;
   /** Server-driven dealer hand of the selected dealer-player. */
   readonly dealer: DealerState;
-  /** User whose turn it is, or `null` in `lobby` and `settled`. */
+  /**
+   * True only in `dealer_turn`: the dealer-player may draw one optional card or stand.
+   * The phase itself is entered only for a soft 17 and only after the dealer's mandatory
+   * draws have finished.
+   */
+  readonly dealerCanDraw: boolean;
+  /** User whose turn it is, or `null` in `lobby`, `dealer_turn` and `settled`. */
   readonly currentTurnUserId: string | null;
   /** Scores of playing users only; the current dealer is filtered out of the view. */
   readonly scoreboard: readonly ScoreboardEntry[];
   readonly rules: GameRules;
 }
 
-/** Server-only dealer hand, including the hole card. Never sent to clients before settlement. */
+/** Server-only dealer hand, including the hole card. The hole card is hidden in `player_turns`. */
 export interface DealerHand {
   readonly cards: readonly Card[];
   readonly total: number;
@@ -231,12 +237,22 @@ export interface ActionClientEvent {
   readonly data: EmptyPayload;
 }
 
+/**
+ * Dealer-player decision in `dealer_turn`. The dealer may draw exactly one optional card or
+ * stand; drawing always ends the dealer's turn. The payload is empty.
+ */
+export interface DealerActionClientEvent {
+  readonly event: 'dealer_hit' | 'dealer_stand';
+  readonly data: EmptyPayload;
+}
+
 /** Client-to-server frame: one JSON object per WebSocket text frame. */
 export type ClientEvent =
   | AuthClientEvent
   | SetDealerClientEvent
   | StartRoundClientEvent
-  | ActionClientEvent;
+  | ActionClientEvent
+  | DealerActionClientEvent;
 
 /** Successful authentication; followed immediately by a `state` frame. */
 export interface AuthOkServerEvent {

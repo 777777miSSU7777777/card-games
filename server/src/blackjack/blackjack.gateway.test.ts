@@ -36,6 +36,7 @@ const LOBBY: GameView = {
   players: [],
   dealerPlayer: null,
   dealer: { cards: [], total: 0, hidden: false },
+  dealerCanDraw: false,
   currentTurnUserId: null,
   scoreboard: [],
   rules: BLACKJACK_RULES,
@@ -77,6 +78,7 @@ class FakeRoomsService {
 class FakeBlackjackService {
   actionError: unknown = null;
   dealerUserId: string | null = null;
+  dealerAction: 'dealer_hit' | 'dealer_stand' | null = null;
 
   async getState(): Promise<GameView> {
     return LOBBY;
@@ -98,6 +100,22 @@ class FakeBlackjackService {
     if (this.actionError !== null) {
       throw this.actionError;
     }
+    return LOBBY;
+  }
+
+  async dealerHit(): Promise<GameView> {
+    if (this.actionError !== null) {
+      throw this.actionError;
+    }
+    this.dealerAction = 'dealer_hit';
+    return LOBBY;
+  }
+
+  async dealerStand(): Promise<GameView> {
+    if (this.actionError !== null) {
+      throw this.actionError;
+    }
+    this.dealerAction = 'dealer_stand';
     return LOBBY;
   }
 }
@@ -297,6 +315,29 @@ test('set_dealer surfaces dealer errors as recoverable error frames', async () =
     assert.equal(error.data.code, 'ERR_BLACKJACK_DEALER_FORBIDDEN');
   }
   assert.equal(socket.closed, null);
+  await gateway.handleDisconnect(socket as unknown as WebSocket);
+  gateway.onModuleDestroy();
+});
+
+test('dealer_hit and dealer_stand are dispatched to the service', async () => {
+  const { gateway, blackjack } = makeGateway();
+  const socket = new FakeSocket();
+  await authenticate(gateway, socket);
+
+  socket.emit('message', JSON.stringify({ event: 'dealer_stand', data: {} }));
+  await waitForFrame(socket, (frame) => frame.type === 'state', 'dealer stand state');
+  assert.equal(blackjack.dealerAction, 'dealer_stand');
+
+  socket.emit('message', JSON.stringify({ event: 'dealer_hit', data: {} }));
+  for (
+    let attempt = 0;
+    attempt < 20 && (blackjack.dealerAction as string) !== 'dealer_hit';
+    attempt += 1
+  ) {
+    await flush();
+  }
+  assert.equal(blackjack.dealerAction as string, 'dealer_hit');
+
   await gateway.handleDisconnect(socket as unknown as WebSocket);
   gateway.onModuleDestroy();
 });

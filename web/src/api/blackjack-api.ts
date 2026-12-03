@@ -26,7 +26,7 @@ export interface Card {
 }
 
 /** Round lifecycle of a room's game. */
-export type Phase = 'lobby' | 'player_turns' | 'settled';
+export type Phase = 'lobby' | 'player_turns' | 'dealer_turn' | 'settled';
 
 /** Public status of a player's hand. */
 export type PlayerStatus = 'playing' | 'stood' | 'bust' | 'blackjack';
@@ -101,7 +101,9 @@ export interface GameView {
   /** Selected dealer-player and that user's bank; `null` when no dealer is selected. */
   readonly dealerPlayer: DealerPlayerView | null;
   readonly dealer: DealerState;
-  /** User whose turn it is, or `null` in `lobby` and `settled`. */
+  /** True only in `dealer_turn`: the dealer-player may draw one optional card or stand. */
+  readonly dealerCanDraw: boolean;
+  /** User whose turn it is, or `null` in `lobby`, `dealer_turn` and `settled`. */
   readonly currentTurnUserId: string | null;
   scoreboard: ScoreboardEntry[];
   readonly rules: GameRules;
@@ -146,12 +148,19 @@ export interface ActionClientEvent {
   readonly data: EmptyPayload;
 }
 
+/** Dealer-player decision in `dealer_turn`; the payload is always empty. */
+export interface DealerActionClientEvent {
+  readonly event: 'dealer_hit' | 'dealer_stand';
+  readonly data: EmptyPayload;
+}
+
 /** Client-to-server frame: one JSON object per WebSocket text frame. */
 export type ClientEvent =
   | AuthClientEvent
   | SetDealerClientEvent
   | StartRoundClientEvent
-  | ActionClientEvent;
+  | ActionClientEvent
+  | DealerActionClientEvent;
 
 /** Successful authentication; followed immediately by a `state` frame. */
 export interface AuthOkServerEvent {
@@ -289,7 +298,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isPhase(value: unknown): value is Phase {
-  return value === 'lobby' || value === 'player_turns' || value === 'settled';
+  return (
+    value === 'lobby' || value === 'player_turns' || value === 'dealer_turn' || value === 'settled'
+  );
 }
 
 function isDealerState(value: unknown): value is DealerState {
@@ -319,6 +330,7 @@ function isGameView(value: unknown): value is GameView {
     Array.isArray(value.players) &&
     (value.dealerPlayer === null || isDealerPlayerView(value.dealerPlayer)) &&
     isDealerState(value.dealer) &&
+    typeof value.dealerCanDraw === 'boolean' &&
     (value.currentTurnUserId === null || typeof value.currentTurnUserId === 'string') &&
     Array.isArray(value.scoreboard) &&
     isRecord(value.rules)
