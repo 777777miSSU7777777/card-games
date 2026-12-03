@@ -14,3 +14,10 @@ export const blackjackSetDealerDataSchema = z.object({
 });
 
 export type BlackjackSetDealerData = z.infer<typeof blackjackSetDealerDataSchema>;
+
+/** `set_ready` payload: the caller's readiness for the next round. */
+export const blackjackSetReadyDataSchema = z.object({
+  ready: z.boolean(),
+});
+
+export type BlackjackSetReadyData = z.infer<typeof blackjackSetReadyDataSchema>;

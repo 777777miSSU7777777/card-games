@@ -162,6 +162,12 @@ export interface GameView {
   readonly currentTurnUserId: string | null;
   /** Scores of playing users only; the current dealer is filtered out of the view. */
   readonly scoreboard: readonly ScoreboardEntry[];
+  /**
+   * Room members who marked themselves ready for the next round, in room member order.
+   * The selected dealer is not required to be ready: only connected non-dealers are checked
+   * when `start_round` is sent.
+   */
+  readonly readyUserIds: readonly string[];
   readonly rules: GameRules;
 }
 
@@ -195,6 +201,11 @@ export interface GameState {
   readonly dealer: DealerHand;
   readonly currentTurnUserId: string | null;
   readonly scoreboard: readonly ScoreboardEntry[];
+  /**
+   * Room members who marked themselves ready for the next round. Readiness is kept across
+   * rounds and dealer changes; `start_round` requires every connected non-dealer to be here.
+   */
+  readonly readyUserIds: readonly string[];
   readonly rules: GameRules;
 }
 
@@ -213,10 +224,21 @@ export interface AuthClientEvent {
   };
 }
 
-/** Starts a round in `lobby` or `settled`. */
+/** Starts a round in `lobby` or `settled`; accepted only from the selected dealer. */
 export interface StartRoundClientEvent {
   readonly event: 'start_round';
   readonly data: EmptyPayload;
+}
+
+/**
+ * Marks the caller ready or not ready for the next round. Accepted in `lobby` and `settled`
+ * from any room member; the flag is kept until the user changes it or leaves the room.
+ */
+export interface SetReadyClientEvent {
+  readonly event: 'set_ready';
+  readonly data: {
+    readonly ready: boolean;
+  };
 }
 
 /**
@@ -251,6 +273,7 @@ export type ClientEvent =
   | AuthClientEvent
   | SetDealerClientEvent
   | StartRoundClientEvent
+  | SetReadyClientEvent
   | ActionClientEvent
   | DealerActionClientEvent;
 
@@ -290,6 +313,8 @@ export type ErrorCode =
   | 'ERR_BLACKJACK_DEALER_REQUIRED'
   | 'ERR_BLACKJACK_DEALER_FORBIDDEN'
   | 'ERR_BLACKJACK_INVALID_DEALER'
+  | 'ERR_BLACKJACK_NOT_DEALER'
+  | 'ERR_BLACKJACK_PLAYERS_NOT_READY'
   | 'ERR_BLACKJACK_NO_PLAYERS'
   | 'ERR_BLACKJACK_TABLE_FULL'
   | 'ERR_BLACKJACK_DECK_EXHAUSTED'

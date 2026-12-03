@@ -93,6 +93,7 @@ function makeState(overrides: Partial<GameState> = {}): GameState {
     dealer: { cards: [], total: 0 },
     currentTurnUserId: null,
     scoreboard: [],
+    readyUserIds: [],
     rules: BLACKJACK_RULES,
     ...overrides,
   };
@@ -119,6 +120,7 @@ function dealContext(round = 1, overrides: Partial<DealRoundContext> = {}): Deal
     rules: BLACKJACK_RULES,
     dealerPlayer: null,
     dealerScores: [],
+    readyUserIds: [],
     ...overrides,
   };
 }

@@ -106,6 +106,8 @@ export interface GameView {
   /** User whose turn it is, or `null` in `lobby`, `dealer_turn` and `settled`. */
   readonly currentTurnUserId: string | null;
   scoreboard: ScoreboardEntry[];
+  /** Room members who marked themselves ready for the next round, in room member order. */
+  readyUserIds: string[];
   readonly rules: GameRules;
 }
 
@@ -136,10 +138,18 @@ export interface SetDealerClientEvent {
   };
 }
 
-/** Starts a round in `lobby` or `settled`. */
+/** Starts a round in `lobby` or `settled`; the server accepts it only from the selected dealer. */
 export interface StartRoundClientEvent {
   readonly event: 'start_round';
   readonly data: EmptyPayload;
+}
+
+/** Marks the caller ready or not ready for the next round. */
+export interface SetReadyClientEvent {
+  readonly event: 'set_ready';
+  readonly data: {
+    readonly ready: boolean;
+  };
 }
 
 /** A player action; the payload is always empty. */
@@ -159,6 +169,7 @@ export type ClientEvent =
   | AuthClientEvent
   | SetDealerClientEvent
   | StartRoundClientEvent
+  | SetReadyClientEvent
   | ActionClientEvent
   | DealerActionClientEvent;
 
@@ -198,6 +209,8 @@ export const BLACKJACK_ERROR_CODES = [
   'ERR_BLACKJACK_DEALER_REQUIRED',
   'ERR_BLACKJACK_DEALER_FORBIDDEN',
   'ERR_BLACKJACK_INVALID_DEALER',
+  'ERR_BLACKJACK_NOT_DEALER',
+  'ERR_BLACKJACK_PLAYERS_NOT_READY',
   'ERR_BLACKJACK_NO_PLAYERS',
   'ERR_BLACKJACK_TABLE_FULL',
   'ERR_BLACKJACK_DECK_EXHAUSTED',
@@ -333,6 +346,8 @@ function isGameView(value: unknown): value is GameView {
     typeof value.dealerCanDraw === 'boolean' &&
     (value.currentTurnUserId === null || typeof value.currentTurnUserId === 'string') &&
     Array.isArray(value.scoreboard) &&
+    Array.isArray(value.readyUserIds) &&
+    value.readyUserIds.every((userId) => typeof userId === 'string') &&
     isRecord(value.rules)
   );
 }

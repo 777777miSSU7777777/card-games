@@ -77,9 +77,10 @@ export function gameStateKey(roomId: string): string {
 }
 
 /**
- * Snapshots written before the player-dealer feature have no `dealerPlayer`/`dealerScores`.
- * Such a snapshot stays readable: it is normalized to "no dealer selected" and an empty bank
- * list, and the next write persists both fields. Anything else invalid stays rejected.
+ * Snapshots written before the player-dealer feature have no `dealerPlayer`/`dealerScores`,
+ * and snapshots written before readiness was added have no `readyUserIds`. Such a snapshot
+ * stays readable: it is normalized to "no dealer selected", an empty bank list and an empty
+ * readiness list, and the next write persists the fields. Anything else invalid stays rejected.
  */
 function normalizeLegacyState(value: unknown): unknown {
   if (!isRecord(value)) {
@@ -91,6 +92,9 @@ function normalizeLegacyState(value: unknown): unknown {
   }
   if (!('dealerScores' in normalized)) {
     normalized.dealerScores = [];
+  }
+  if (!('readyUserIds' in normalized)) {
+    normalized.readyUserIds = [];
   }
   return normalized;
 }
@@ -123,8 +127,13 @@ function isGameState(value: unknown): value is GameState {
     (value.currentTurnUserId === null || typeof value.currentTurnUserId === 'string') &&
     Array.isArray(value.scoreboard) &&
     value.scoreboard.every(isScoreboardEntry) &&
+    isStringArray(value.readyUserIds) &&
     isGameRules(value.rules)
   );
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
 function isPhase(value: unknown): value is Phase {

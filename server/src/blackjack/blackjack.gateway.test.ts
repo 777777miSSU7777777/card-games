@@ -39,6 +39,7 @@ const LOBBY: GameView = {
   dealerCanDraw: false,
   currentTurnUserId: null,
   scoreboard: [],
+  readyUserIds: [],
   rules: BLACKJACK_RULES,
 };
 
@@ -79,6 +80,7 @@ class FakeBlackjackService {
   actionError: unknown = null;
   dealerUserId: string | null = null;
   dealerAction: 'dealer_hit' | 'dealer_stand' | null = null;
+  ready: boolean | null = null;
 
   async getState(): Promise<GameView> {
     return LOBBY;
@@ -101,6 +103,14 @@ class FakeBlackjackService {
       throw this.actionError;
     }
     return LOBBY;
+  }
+
+  async setReady(_user: AuthUser, _roomId: string, ready: boolean): Promise<GameView> {
+    this.ready = ready;
+    if (this.actionError !== null) {
+      throw this.actionError;
+    }
+    return { ...LOBBY, readyUserIds: ready ? [USER.id] : [] };
   }
 
   async dealerHit(): Promise<GameView> {
@@ -338,6 +348,42 @@ test('dealer_hit and dealer_stand are dispatched to the service', async () => {
   }
   assert.equal(blackjack.dealerAction as string, 'dealer_hit');
 
+  await gateway.handleDisconnect(socket as unknown as WebSocket);
+  gateway.onModuleDestroy();
+});
+
+test('set_ready calls the service and broadcasts the updated readiness', async () => {
+  const { gateway, blackjack } = makeGateway();
+  const socket = new FakeSocket();
+  await authenticate(gateway, socket);
+
+  socket.emit('message', JSON.stringify({ event: 'set_ready', data: { ready: true } }));
+
+  const frame = await waitForFrame(
+    socket,
+    (candidate) => candidate.type === 'state' && candidate.data.readyUserIds.includes(USER.id),
+    'readiness state',
+  );
+  assert.equal(frame.type, 'state');
+  assert.equal(blackjack.ready, true);
+  await gateway.handleDisconnect(socket as unknown as WebSocket);
+  gateway.onModuleDestroy();
+});
+
+test('set_ready rejects a malformed payload without calling the service', async () => {
+  const { gateway, blackjack } = makeGateway();
+  const socket = new FakeSocket();
+  await authenticate(gateway, socket);
+
+  socket.emit('message', JSON.stringify({ event: 'set_ready', data: { ready: 'yes' } }));
+
+  const error = await waitForFrame(socket, (frame) => frame.type === 'error', 'ready error');
+  assert.equal(error.type, 'error');
+  if (error.type === 'error') {
+    assert.equal(error.data.code, 'ERR_BLACKJACK_INVALID_ACTION');
+  }
+  assert.equal(blackjack.ready, null);
+  assert.equal(socket.closed, null);
   await gateway.handleDisconnect(socket as unknown as WebSocket);
   gateway.onModuleDestroy();
 });

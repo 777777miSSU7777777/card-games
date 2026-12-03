@@ -244,15 +244,16 @@ rm -f /tmp/cg-*   # токены и invite-коды из временных фа
 ## 7. Проверка блекджека через WebSocket и HTTP
 
 Сервер должен быть запущен, `/health` — 200. Нужны два пользователя: **A** — владелец
-комнаты, **B** — приглашённый. Сценарий проверяет выбор игрока-дилера: старт без дилера,
-ошибки прав, банк дилера, смену дилера и офлайн-дилера. Он сохраняет токены и `roomId` в
+комнаты, **B** — приглашённый. Сценарий проверяет выбор игрока-дилера, готовность игроков,
+старт только дилером, банк дилера и смену дилера. Он сохраняет токены и `roomId` в
 файлы `/tmp/cg-bj-*` и печатает карты в терминал: не копируйте токены в issues, чаты и
 публичные логи. Временные файлы `/tmp/cg-bj-*` и `/tmp/cg-blackjack-dealer-check.mjs` удалите
 после проверки (команда в конце раздела).
 
 Драйвер использует глобальные `WebSocket` и `fetch` Node 26 — новые зависимости не нужны.
-Он подключает два сокета, авторизуется, выбирает дилера, играет раунды и сверяет банк дилера
-с `-sum(player.net)`; карты случайны, поэтому суммы и исходы в выводе могут отличаться. Если
+Он подключает два сокета, авторизуется, выбирает дилера, отмечает готовность, играет раунды и
+сверяет банк дилера с `-sum(player.net)`; карты случайны, поэтому суммы и исходы в выводе
+могут отличаться. Если
 сервер запущен не на 8080, задайте `BASE` и `WS` перед запуском (например,
 `BASE=http://localhost:8090/api/v1 WS=ws://localhost:8090/api/v1/blackjack/ws`).
 
@@ -508,18 +509,44 @@ check(
   `status ${afterSelect.status}`,
 );
 
-// 4. A starts the round and plays alone; B is the dealer and cannot bet or act.
-const roundOne = a.waitState(
+// 4. Only the dealer starts; every connected non-dealer must be ready first.
+const notReady = b.waitError(
+  'ERR_BLACKJACK_PLAYERS_NOT_READY',
+  'start_round before A is ready',
+);
+b.send('start_round');
+await notReady;
+await delay(150);
+check(
+  'start_round before A is ready: ERR_BLACKJACK_PLAYERS_NOT_READY, still lobby',
+  b.state.phase === 'lobby' && b.state.round === 0,
+);
+
+const readyA = a.waitState(
+  (state) => state.readyUserIds.includes(a.userId),
+  'A marked ready',
+);
+a.send('set_ready', { ready: true });
+await readyA;
+check('A is ready and visible in readyUserIds', a.state.readyUserIds.includes(a.userId));
+
+const notDealer = a.waitError('ERR_BLACKJACK_NOT_DEALER', 'start_round by non-dealer');
+a.send('start_round');
+await notDealer;
+check('start_round by non-dealer: ERR_BLACKJACK_NOT_DEALER', true);
+
+const roundOne = b.waitState(
   (state) =>
     state.round === 1 &&
     (state.phase === 'player_turns' || state.phase === 'dealer_turn' || state.phase === 'settled'),
-  'round 1 start',
+  'round 1 start by dealer',
 );
-a.send('start_round');
+b.send('start_round');
 let state = await roundOne;
 check(
-  'round 1: dealer B is not in players and not in scoreboard',
-  !state.players.some((player) => player.userId === b.userId) &&
+  'round 1: dealer B started the round; A readiness persists',
+  state.readyUserIds.includes(a.userId) &&
+    !state.players.some((player) => player.userId === b.userId) &&
     !state.scoreboard.some((entry) => entry.userId === b.userId) &&
     state.players.length === 1,
   `players=${state.players.length}`,
@@ -571,17 +598,26 @@ check(
   JSON.stringify({ round: state.round, dealer: state.dealerPlayer }),
 );
 
-// 7. B starts the next round as a player while A deals; the banks are per user.
-const roundTwo = b.waitState(
+// 7. A deals the next round; B marks ready, and only the dealer starts.
+const bReady = b.waitState((s) => s.readyUserIds.includes(b.userId), 'B marked ready');
+b.send('set_ready', { ready: true });
+await bReady;
+const roundTwoNotDealer = b.waitError(
+  'ERR_BLACKJACK_NOT_DEALER',
+  'start_round by non-dealer for round 2',
+);
+b.send('start_round');
+await roundTwoNotDealer;
+const roundTwo = a.waitState(
   (s) =>
     s.round === 2 &&
     (s.phase === 'player_turns' || s.phase === 'dealer_turn' || s.phase === 'settled'),
-  'round 2 start',
+  'round 2 start by dealer',
 );
-b.send('start_round');
+a.send('start_round');
 state = await roundTwo;
 check(
-  'round 2: any member may start, dealer A is not in players/scoreboard',
+  'round 2: dealer A started, dealer A is not in players/scoreboard',
   !state.players.some((player) => player.userId === a.userId) &&
     !state.scoreboard.some((entry) => entry.userId === a.userId) &&
     state.players.length === 1,
@@ -612,26 +648,32 @@ check(
   `score=${state.scoreboard.find((entry) => entry.userId === a.userId)?.score} expected=${scoreA}`,
 );
 
-// 9. The dealer may be offline: B disconnects, A starts and plays round 3 alone.
-const bClosed = new Promise((resolve) => b.ws.addEventListener('close', () => resolve()));
-b.close();
-await bClosed;
-await delay(200);
+// 9. The dealer starts round 3 and may go offline only after the start.
+check(
+  'readiness persists across the round and the dealer switch',
+  state.readyUserIds.includes(a.userId) && state.readyUserIds.includes(b.userId),
+  `ready=${JSON.stringify(state.readyUserIds)}`,
+);
 const roundThree = a.waitState(
   (s) =>
     s.round === 3 &&
     (s.phase === 'player_turns' || s.phase === 'dealer_turn' || s.phase === 'settled'),
-  'round 3 start with offline dealer',
+  'round 3 start by dealer',
 );
-a.send('start_round');
+b.send('start_round');
 state = await roundThree;
 check(
-  'offline dealer: round starts without B and B stays out of players',
+  'round 3: dealer B started, A is the only player',
   state.players.length === 1 && state.players[0].userId === a.userId,
 );
+
+const bClosed = new Promise((resolve) => b.ws.addEventListener('close', () => resolve()));
+b.close();
+await bClosed;
+await delay(200);
 state = await playRound(a, 'A', [a, b]);
 check(
-  'offline dealer: bank B grew by -sum(player.net) of round 3',
+  'offline dealer after start: bank B grew by -sum(player.net) of round 3',
   state.dealerPlayer.score === bankB + -sumNet(state.players),
   `bank=${state.dealerPlayer.score} expected=${bankB + -sumNet(state.players)}`,
 );
@@ -657,18 +699,21 @@ KEY="cg:blackjack:game:$ROOM"
 docker compose -f infra/docker-compose.yml exec -T redis redis-cli --scan --pattern "$KEY"
 docker compose -f infra/docker-compose.yml exec -T redis redis-cli TTL "$KEY"     # 0 < TTL <= 86400
 docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
-  node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const g=JSON.parse(s);console.log("round",g.round,"phase",g.phase,"deck",g.deck.length,"dealerPlayer",JSON.stringify(g.dealerPlayer),"dealerScores",JSON.stringify(g.dealerScores),"scoreboard",JSON.stringify(g.scoreboard))})'
+  node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const g=JSON.parse(s);console.log("round",g.round,"phase",g.phase,"deck",g.deck.length,"dealerPlayer",JSON.stringify(g.dealerPlayer),"dealerScores",JSON.stringify(g.dealerScores),"readyUserIds",JSON.stringify(g.readyUserIds),"scoreboard",JSON.stringify(g.scoreboard))})'
 ```
 
 Что должно быть в ответах:
 
 - `GET /rooms/:id/blackjack` до выбора дилера — `200` и `{"game":{"round":0,"phase":"lobby",
   "players":[],"dealerPlayer":null,"dealer":{"cards":[],"total":0,"hidden":false},
-  "scoreboard":[],...}}`;
+  "scoreboard":[],"readyUserIds":[],...}}`;
 - оба сокета получают `{"type":"auth_ok","data":{"userId":"..."}}`, затем `state` с одинаковым
   `GameView` для всей комнаты;
 - `start_round` без дилера — кадр `error` с `ERR_BLACKJACK_DEALER_REQUIRED`; состояние остаётся
   `lobby` и не меняется;
+- `start_round` дилером B до готовности A — `ERR_BLACKJACK_PLAYERS_NOT_READY`; после
+  `set_ready` от A в `state` есть `readyUserIds: [A]`, а `start_round` от A (не дилера) —
+  `ERR_BLACKJACK_NOT_DEALER`; раунд запускает B и только после готовности A;
 - `set_dealer` от B (не владельца) — `ERR_BLACKJACK_DEALER_FORBIDDEN`; `set_dealer` с `userId`
   не-участника — `ERR_BLACKJACK_INVALID_DEALER`;
 - после выбора B владельцем `state` на обоих сокетах и `GET` содержат
@@ -686,17 +731,21 @@ docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
 - смена дилера в `settled` на A — `lobby`: `players: []`, `dealer.cards: []`,
   `currentTurnUserId: null`; `round` и scoreboard сохранены, A как текущий дилер скрыт из
   `scoreboard`, его банк 0;
-- раунд 2 стартует B как не-дилер (старт доступен любому участнику); A-дилер не в `players` и
-  не в `scoreboard`, банк A после расчёта равен `-sum(player.net)`;
+- раунд 2: B отмечает готовность, попытка B начать раунд даёт `ERR_BLACKJACK_NOT_DEALER`;
+  раунд запускает A-дилер, B — единственный играющий; A-дилер не в `players` и не в
+  `scoreboard`, банк A после расчёта равен `-sum(player.net)`;
 - переключение обратно на B показывает сохранённый банк B из раунда 1, а A возвращается в
   `scoreboard` с прежним счётом — банки и scoreboard ведутся per-user и не сбрасываются;
-- офлайн-дилер: после закрытия сокета B раунд 3 стартует и играется только A; банк B растёт
-  на `-sum(player.net)` этого раунда, а `GET` совпадает с последним `state`;
+- готовность A и B остаётся в `readyUserIds` и после раундов, и после смены дилера;
+- офлайн-дилер после старта: раунд 3 запускает B-дилер, затем закрывает сокет; раунд
+  доигрывается за A, банк B растёт на `-sum(player.net)` этого раунда, а `GET` совпадает с
+  последним `state`;
 - драйвер печатает `All dealer checks passed.`; если хоть одна проверка не прошла — `FAIL` и
   код возврата `1`;
 - ключ Redis существует, `TTL` положительный и не больше `86400`, а JSON содержит `deck`,
-  `dealerPlayer`, `dealerScores` (в нём записи обоих дилеров) и scoreboard; закрытая карта
-  дилера лежит в `dealer.cards`; токенов, сессий и recovery-кодов в значении нет.
+  `dealerPlayer`, `dealerScores` (в нём записи обоих дилеров), `readyUserIds` и scoreboard;
+  закрытая карта дилера лежит в `dealer.cards`; токенов, сессий и recovery-кодов в значении
+  нет.
 
 Дополнительные проверки после основного сценария:
 

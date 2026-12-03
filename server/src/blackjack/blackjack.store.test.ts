@@ -78,6 +78,7 @@ function makeState(): GameState {
     },
     currentTurnUserId: 'user-1',
     scoreboard: [{ userId: 'user-1', name: 'Alice', score: 0 }],
+    readyUserIds: ['user-1'],
     rules: BLACKJACK_RULES,
   };
 }
@@ -123,13 +124,14 @@ test('RedisGameStore treats a missing key as no state', async () => {
   assert.equal(await store.load(ROOM_ID), null);
 });
 
-test('RedisGameStore normalizes a legacy snapshot without dealer fields', async () => {
+test('RedisGameStore normalizes a legacy snapshot without dealer and readiness fields', async () => {
   const redis = new FakeRedis();
   const warnings: WarnCall[] = [];
   const store = new RedisGameStore(redis as unknown as Redis, makeLogger(warnings));
   const legacy: Record<string, unknown> = { ...makeState() };
   delete legacy.dealerPlayer;
   delete legacy.dealerScores;
+  delete legacy.readyUserIds;
 
   redis.values.set(gameStateKey(ROOM_ID), JSON.stringify(legacy));
 
@@ -137,6 +139,7 @@ test('RedisGameStore normalizes a legacy snapshot without dealer fields', async 
   assert.ok(loaded);
   assert.equal(loaded.dealerPlayer, null);
   assert.deepEqual(loaded.dealerScores, []);
+  assert.deepEqual(loaded.readyUserIds, []);
   assert.equal(warnings.length, 0);
 });
 
@@ -192,6 +195,9 @@ test('RedisGameStore rejects nested corruption in players, cards, dealer, scoreb
     { ...valid, dealerScores: [{ userId: 'user-2', score: 'zero' }] },
     { ...valid, scoreboard: [null] },
     { ...valid, scoreboard: [{ userId: player.userId, name: player.name, score: 'zero' }] },
+    { ...valid, readyUserIds: 'not-an-array' },
+    { ...valid, readyUserIds: [null] },
+    { ...valid, readyUserIds: [42] },
     { ...valid, rules: { ...valid.rules, splitAllowed: true } },
     { ...valid, rules: null },
     { ...valid, roomId: '0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d' },

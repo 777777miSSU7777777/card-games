@@ -21,6 +21,8 @@ import {
   invalidDealer,
   noConnectedPlayers,
   notBlackjackRoom,
+  notDealer,
+  playersNotReady,
   storageUnavailable,
   wrongPhase,
 } from './blackjack.errors.js';
@@ -95,11 +97,36 @@ export class BlackjackService {
   }
 
   /**
-   * Starts a round for every connected room member except the selected dealer. The dealer may
-   * be offline: only their presence in the room is required. The round is built from the room
-   * member order and names, while the caller only supplies the presence snapshot. The
-   * scoreboard keeps entries for users who are not currently connected but never includes the
-   * dealer.
+   * Marks the caller ready or not ready for the next round. Allowed only between rounds; the
+   * flag is kept across rounds and dealer changes until the user changes it or leaves the room.
+   */
+  async setReady(actor: AuthUser, roomId: string, ready: boolean): Promise<GameView> {
+    return this.withRoomLock(roomId, async () => {
+      const room = await this.loadBlackjackRoom(actor, roomId);
+      const current = (await this.loadState(roomId)) ?? createLobbyState(roomId);
+      if (current.phase === 'player_turns' || current.phase === 'dealer_turn') {
+        throw wrongPhase('Readiness can only be changed between rounds');
+      }
+
+      const readyUserIds = new Set(pruneReadyUserIds(room, current.readyUserIds));
+      if (ready) {
+        readyUserIds.add(actor.id);
+      } else {
+        readyUserIds.delete(actor.id);
+      }
+      const next: GameState = {
+        ...current,
+        readyUserIds: pruneReadyUserIds(room, [...readyUserIds]),
+      };
+      await this.saveState(next);
+      return toView(next);
+    });
+  }
+
+  /**
+   * Starts a round for every connected room member except the selected dealer. Only the
+   * selected dealer may send the command, and every connected non-dealer must be ready. The
+   * dealer may be offline afterwards, but must be connected to start the round itself.
    */
   async startRound(
     actor: AuthUser,
@@ -124,6 +151,9 @@ export class BlackjackService {
         userId: dealerMember.user.id,
         name: dealerMember.user.name,
       };
+      if (actor.id !== dealerPlayer.userId) {
+        throw notDealer();
+      }
 
       const connected = new Set(connectedUserIds);
       const players: RoundPlayerInput[] = room.members
@@ -132,6 +162,10 @@ export class BlackjackService {
       if (players.length === 0) {
         throw noConnectedPlayers();
       }
+      const ready = new Set(current.readyUserIds);
+      if (players.some((player) => !ready.has(player.userId))) {
+        throw playersNotReady();
+      }
       if (players.length > MAX_ROUND_PLAYERS) {
         throw new BlackjackEngineError(
           'ERR_BLACKJACK_TABLE_FULL',
@@ -139,7 +173,11 @@ export class BlackjackService {
         );
       }
 
-      const withDealer = ensureDealerScore({ ...current, dealerPlayer }, dealerPlayer.userId);
+      const readyUserIds = pruneReadyUserIds(room, current.readyUserIds);
+      const withDealer = ensureDealerScore(
+        { ...current, dealerPlayer, readyUserIds },
+        dealerPlayer.userId,
+      );
       const scoreboard = ensureScoreboard(withDealer.scoreboard, players);
       const dealt = dealRound(players, this.randomInt, {
         roomId,
@@ -148,6 +186,7 @@ export class BlackjackService {
         rules: withDealer.rules,
         dealerPlayer,
         dealerScores: withDealer.dealerScores,
+        readyUserIds,
       });
       const next = applySettlement(dealt);
       await this.saveState(next);
@@ -310,6 +349,7 @@ export function createLobbyState(roomId: string): GameState {
     dealer: { cards: [], total: 0 },
     currentTurnUserId: null,
     scoreboard: [],
+    readyUserIds: [],
     rules: BLACKJACK_RULES,
   };
 }
@@ -348,6 +388,15 @@ function addDealerDelta(
   return dealerScores.map((entry, entryIndex) =>
     entryIndex === index ? { ...entry, score: entry.score + delta } : entry,
   );
+}
+
+/**
+ * Keeps only readiness entries of current room members, in room member order. Ready flags of
+ * users who left the room are dropped; readiness of offline members is preserved.
+ */
+function pruneReadyUserIds(room: Room, readyUserIds: readonly string[]): readonly string[] {
+  const ready = new Set(readyUserIds);
+  return room.members.map((member) => member.user.id).filter((userId) => ready.has(userId));
 }
 
 function ensureScoreboard(

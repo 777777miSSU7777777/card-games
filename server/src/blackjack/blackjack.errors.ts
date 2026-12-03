@@ -39,6 +39,22 @@ export function dealerForbidden(): ForbiddenException {
   });
 }
 
+/** A round was started by a user other than the selected dealer. */
+export function notDealer(): ForbiddenException {
+  return new ForbiddenException({
+    code: 'ERR_BLACKJACK_NOT_DEALER',
+    message: 'Only the selected dealer can start a round',
+  });
+}
+
+/** At least one connected non-dealer has not marked themselves ready. */
+export function playersNotReady(): ConflictException {
+  return new ConflictException({
+    code: 'ERR_BLACKJACK_PLAYERS_NOT_READY',
+    message: 'Every connected player must be ready before the round starts',
+  });
+}
+
 /** The dealer selection points to a user who is not a member of the room. */
 export function invalidDealer(): BadRequestException {
   return new BadRequestException({

@@ -197,11 +197,14 @@ function scoreboardState(entries: readonly ScoreboardEntry[]): readonly Scoreboa
 
 test('startRound uses connected non-dealer room members in room order and seeds scoreboard entries', async () => {
   const store = new FakeStore();
-  store.states.set(ROOM_ID, makeLobby(ROOM_ID, dave));
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, dave),
+    readyUserIds: [alice.id, carol.id],
+  });
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob, carol, dave])]);
   const service = makeService(store, rooms);
 
-  const view = await service.startRound(alice, ROOM_ID, [carol.id, alice.id]);
+  const view = await service.startRound(dave, ROOM_ID, [carol.id, alice.id]);
 
   assert.equal(view.roomId, ROOM_ID);
   assert.equal(view.round, 1);
@@ -246,6 +249,7 @@ test('startRound preserves the scoreboard and dealer bank, increments round, and
         phase: 'settled',
         currentTurnUserId: null,
         scoreboard: scoreboardState(scoreboard),
+        readyUserIds: [alice.id],
       }),
       bob,
       -15,
@@ -254,7 +258,7 @@ test('startRound preserves the scoreboard and dealer bank, increments round, and
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms);
 
-  const view = await service.startRound(alice, ROOM_ID, [alice.id, bob.id]);
+  const view = await service.startRound(bob, ROOM_ID, [alice.id, bob.id]);
 
   assert.equal(view.round, 2);
   assert.equal(view.phase, 'player_turns');
@@ -288,7 +292,7 @@ test('startRound rejects an empty presence snapshot', async () => {
   const service = makeService(store, rooms);
 
   await assert.rejects(
-    () => service.startRound(alice, ROOM_ID, []),
+    () => service.startRound(bob, ROOM_ID, []),
     (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_NO_PLAYERS',
   );
   assert.equal(store.saveCount, 0);
@@ -296,11 +300,14 @@ test('startRound rejects an empty presence snapshot', async () => {
 
 test('all-blackjack deal settles immediately, credits the scoreboard and the dealer bank', async () => {
   const store = new FakeStore();
-  store.states.set(ROOM_ID, makeLobby(ROOM_ID, bob));
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, bob),
+    readyUserIds: [alice.id],
+  });
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms, seededRandomInt(15));
 
-  const view = await service.startRound(alice, ROOM_ID, [alice.id]);
+  const view = await service.startRound(bob, ROOM_ID, [alice.id]);
 
   assert.equal(view.phase, 'settled');
   assert.equal(view.players.length, 1);
@@ -550,10 +557,13 @@ test('setConnected ignores non-current players and connect notifications', async
 
 test('state persists across service instances through the store', async () => {
   const store = new FakeStore();
-  store.states.set(ROOM_ID, makeLobby(ROOM_ID, bob));
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, bob),
+    readyUserIds: [alice.id],
+  });
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const first = makeService(store, rooms);
-  const started = await first.startRound(alice, ROOM_ID, [alice.id, bob.id]);
+  const started = await first.startRound(bob, ROOM_ID, [alice.id, bob.id]);
 
   const second = makeService(store, rooms);
   const restored = await second.getState(alice, ROOM_ID);
@@ -578,7 +588,10 @@ test('act on a missing state is rejected as a wrong phase', async () => {
 
 test('Redis failures surface as 503 without crashing the service', async () => {
   const store = new FakeStore();
-  store.states.set(ROOM_ID, makeLobby(ROOM_ID, bob));
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, bob),
+    readyUserIds: [alice.id],
+  });
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms);
 
@@ -591,7 +604,7 @@ test('Redis failures surface as 503 without crashing the service', async () => {
   store.failLoad = false;
   store.failSave = true;
   await assert.rejects(
-    () => service.startRound(alice, ROOM_ID, [alice.id, bob.id]),
+    () => service.startRound(bob, ROOM_ID, [alice.id, bob.id]),
     (error: unknown) => error instanceof ServiceUnavailableException,
   );
 });
@@ -604,14 +617,17 @@ test('startRound rejects a table with 13 connected non-dealer players', async ()
   }));
   const dealer = manyUsers[0] as AuthUser;
   const store = new FakeStore();
-  store.states.set(ROOM_ID, makeLobby(ROOM_ID, dealer));
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, dealer),
+    readyUserIds: manyUsers.slice(1).map((user) => user.id),
+  });
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', manyUsers)]);
   const service = makeService(store, rooms);
 
   await assert.rejects(
     () =>
       service.startRound(
-        manyUsers[1] as AuthUser,
+        dealer,
         ROOM_ID,
         manyUsers.slice(1).map((user) => user.id),
       ),
@@ -800,11 +816,11 @@ test('startRound requires the selected dealer to remain a room member', async ()
 test('dealer bank accumulates per user and survives dealer changes', async () => {
   const store = new FakeStore();
   const lobby = makeLobby(ROOM_ID, bob);
-  store.states.set(ROOM_ID, { ...lobby, dealerScores: [] });
+  store.states.set(ROOM_ID, { ...lobby, dealerScores: [], readyUserIds: [alice.id] });
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob, carol])]);
   const service = makeService(store, rooms, seededRandomInt(21));
 
-  let view = await service.startRound(alice, ROOM_ID, [alice.id]);
+  let view = await service.startRound(bob, ROOM_ID, [alice.id]);
   let guard = 0;
   while (view.phase === 'player_turns') {
     guard += 1;
@@ -828,7 +844,7 @@ test('dealer bank accumulates per user and survives dealer changes', async () =>
     { userId: carol.id, score: 0 },
   ]);
 
-  view = await service.startRound(alice, ROOM_ID, [alice.id]);
+  view = await service.startRound(carol, ROOM_ID, [alice.id]);
   guard = 0;
   while (view.phase === 'player_turns') {
     guard += 1;
@@ -973,4 +989,91 @@ test('setConnected auto-stands the dealer when the dealer is offline in dealer_t
   assert.equal(settled.phase, 'settled');
   assert.equal(settled.dealer.total, 17);
   assert.deepEqual(settled.dealerPlayer, { userId: bob.id, name: 'Bob', score: -10 });
+});
+
+test('setReady marks and clears the caller, creates a lobby, and persists the flag', async () => {
+  const store = new FakeStore();
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  const marked = await service.setReady(alice, ROOM_ID, true);
+  assert.equal(marked.phase, 'lobby');
+  assert.deepEqual(marked.readyUserIds, [alice.id]);
+  assert.equal(store.saveCount, 1);
+  assert.deepEqual(store.states.get(ROOM_ID)?.readyUserIds, [alice.id]);
+
+  const second = await service.setReady(bob, ROOM_ID, true);
+  assert.deepEqual(second.readyUserIds, [alice.id, bob.id]);
+
+  const cleared = await service.setReady(alice, ROOM_ID, false);
+  assert.deepEqual(cleared.readyUserIds, [bob.id]);
+  assert.deepEqual(store.states.get(ROOM_ID)?.readyUserIds, [bob.id]);
+});
+
+test('setReady is rejected during an active round', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, withDealer(makeState(), bob));
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.setReady(alice, ROOM_ID, true),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_WRONG_PHASE',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('startRound is rejected when the actor is not the selected dealer', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, bob),
+    readyUserIds: [alice.id],
+  });
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.startRound(alice, ROOM_ID, [alice.id, bob.id]),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_NOT_DEALER',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('startRound is rejected until every connected non-dealer is ready', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, bob));
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.startRound(bob, ROOM_ID, [alice.id, bob.id]),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_PLAYERS_NOT_READY',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('readiness is not required from the dealer, persists across rounds, and keeps offline members', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, bob),
+    readyUserIds: [alice.id, carol.id],
+  });
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob, carol])]);
+  const service = makeService(store, rooms, seededRandomInt(31));
+
+  let view = await service.startRound(bob, ROOM_ID, [alice.id]);
+  assert.equal(view.phase === 'player_turns' || view.phase === 'settled', true);
+  assert.deepEqual(view.readyUserIds, [alice.id, carol.id]);
+
+  let guard = 0;
+  while (view.phase === 'player_turns') {
+    guard += 1;
+    assert.ok(guard <= 8);
+    view = await service.act(alice, ROOM_ID, 'stand');
+  }
+  assert.equal(view.phase, 'settled');
+  assert.deepEqual(view.readyUserIds, [alice.id, carol.id]);
+
+  const next = await service.startRound(bob, ROOM_ID, [alice.id]);
+  assert.equal(next.round, 2);
 });

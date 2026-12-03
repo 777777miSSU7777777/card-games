@@ -65,10 +65,10 @@ Mobile и другие игры вне scope.
 
 | Фаза | Что происходит | Какие события принимаются |
 |---|---|---|
-| `lobby` | Игра ещё не начиналась; `round = 0`, рук нет; дилер может быть уже выбран | `set_dealer`, `start_round` |
+| `lobby` | Игра ещё не начиналась; `round = 0`, рук нет; дилер может быть уже выбран | `set_dealer`, `set_ready`, `start_round` |
 | `player_turns` | Идёт раунд, игроки ходят по очереди | `hit`, `stand`, `double` |
 | `dealer_turn` | Игроки закончили, карты дилера раскрыты, у дилера soft 17 | `dealer_hit`, `dealer_stand` |
-| `settled` | Раунд рассчитан, карты дилера раскрыты | `set_dealer`, `start_round` для следующего раунда |
+| `settled` | Раунд рассчитан, карты дилера раскрыты | `set_dealer`, `set_ready`, `start_round` для следующего раунда |
 
 Цикл: `lobby → player_turns → dealer_turn? → settled → …`. `dealer_turn` появляется только
 если после обязательного добора у дилера осталась мягкая 17. Из `settled` можно сразу начать
@@ -77,13 +77,18 @@ Mobile и другие игры вне scope.
 
 ### 2.4 Старт раунда
 
-- `start_round` может отправить любой участник комнаты, подключённый по WebSocket (включая
-  выбранного дилера), если фаза `lobby` или `settled`.
+- `start_round` может отправить **только выбранный дилер** — участник комнаты,
+  подключённый по WebSocket, — если фаза `lobby` или `settled`. Любой другой отправитель
+  получает `ERR_BLACKJACK_NOT_DEALER`. Для старта дилер должен быть онлайн: команду
+  отправляет его сокет. После старта дилер может отключиться, его рука ведётся сервером.
 - Старт требует выбранного `dealerPlayer`, который всё ещё является участником комнаты, и
-  хотя бы одного подключённого **не-дилера**. Дилер может быть офлайн: его рука ведётся
-  сервером. Если дилер не выбран или выбранный пользователь уже вышел/исключён из комнаты —
+  хотя бы одного подключённого **не-дилера**, готового к раунду. Если дилер не выбран или
+  выбранный пользователь уже вышел/исключён из комнаты —
   `ERR_BLACKJACK_DEALER_REQUIRED`. Если подключённых не-дилеров нет (единственный
-  подключённый участник — сам дилер) — `ERR_BLACKJACK_NO_PLAYERS`.
+  подключённый участник — сам дилер) — `ERR_BLACKJACK_NO_PLAYERS`. Если хотя бы один
+  подключённый не-дилер не отметил готовность — `ERR_BLACKJACK_PLAYERS_NOT_READY`.
+  Готовность выставляется кадром `set_ready` и сохраняется между раундами и сменами дилера
+  (§2.12).
 - Дилер не входит в `players` и не делает ставку. За столом может быть не больше
   `MAX_ROUND_PLAYERS = 12` играющих (дилер не считается): на раздачу уходит 12 × 2 + 2 = 26
   карт, 26 карт остаются резервом на hit/double и добор дилера. При 13+ подключённых
@@ -106,10 +111,12 @@ Mobile и другие игры вне scope.
   обязательный добор до 17, затем при soft 17 — `dealer_turn`, иначе `settled`. Банк дилера
   начисляется только в `settled` (§2.8).
 - Участник, подключившийся после старта, — наблюдатель: он видит состояние, но не входит в
-  текущий раунд и не может делать ходы; из `settled` он может начать следующий раунд.
+  текущий раунд и не может делать ходы; из `settled` он может отметить готовность к
+  следующему раунду.
 - Повторный `start_round` в `player_turns` или `dealer_turn` — `ERR_BLACKJACK_WRONG_PHASE`.
-- Порядок проверок `start_round`: фаза → выбранный дилер → подключённые не-дилеры → лимит
-  играющих.
+- Порядок проверок `start_round`: фаза → выбранный дилер и его членство в комнате →
+  отправитель является выбранным дилером → наличие подключённых не-дилеров → готовность
+  всех подключённых не-дилеров → лимит играющих.
 
 ### 2.5 Очередь и действия игрока
 
@@ -222,7 +229,8 @@ Mobile и другие игры вне scope.
   раз (§2.8);
 - `phase = settled`, `currentTurnUserId = null`;
 - в публичном состоянии дилера все карты, `hidden = false`, `total` — полная сумма;
-- из `settled` можно начинать следующий раунд; счёт и номер раунда сохраняются.
+- из `settled` дилер может начать следующий раунд (если подключённые не-дилеры готовы);
+  счёт и номер раунда сохраняются.
 
 ### 2.10 Отключения
 
@@ -239,7 +247,8 @@ Mobile и другие игры вне scope.
 - Отключение дилера-участника в `dealer_turn` автоматически делает `dealer_stand` и
   рассчитывает раунд; если дилер офлайн к началу `dealer_turn`, сервер также не ждёт.
   Онлайн-дилер в `dealer_turn` ждёт своего решения без таймаута. Дилер может быть офлайн на
-  момент выбора, старта раунда и решения.
+  момент выбора и решения, но не на момент `start_round`: команду старта отправляет его
+  подключённый сокет. После старта дилер может отключиться.
 - Раунд может дойти до `settled` без подключённых сокетов; broadcast уходит только тем, кто
   подключён. Состояние при этом сохраняется в Redis.
 - После рестарта сервера сокеты рвутся, presence очищается, но раунд, счёт, scoreboard,
@@ -262,6 +271,25 @@ Mobile и другие игры вне scope.
   сокеты участника: отправляет `ERR_ROOM_NOT_FOUND` и закрывает их кодом `4401`; после
   delete — все сокеты комнаты. Действия отозванного игрока отклоняются, для игры нужно снова
   войти в комнату и авторизоваться.
+
+### 2.12 Готовность
+
+- Каждый участник комнаты, кроме текущего дилера, должен быть готов, чтобы дилер мог начать
+  раунд. Готовность — булев флаг участника, которым он управляет сам кадром
+  `set_ready` с `{"ready": true|false}`; менять флаг можно только в `lobby` или `settled`
+  (иначе `ERR_BLACKJACK_WRONG_PHASE`).
+- Флаг не сбрасывается ни после старта раунда, ни после расчёта, ни при смене дилера: если
+  участник один раз отметил готовность, он остаётся готовым и к следующим раундам, пока сам
+  не отменит флаг или не выйдет из комнаты. Исключённый или вышедший участник удаляется из
+  списка готовых при следующей записи состояния.
+- Для старта проверяются только **подключённые** не-дилеры: офлайн-участник раунд не
+  блокирует, даже если его флаг не выставлен. Если подключённый не-дилер не готов —
+  `ERR_BLACKJACK_PLAYERS_NOT_READY`, раунд не начинается и состояние не меняется.
+- Готовность самого дилера не требуется и на старт не влияет: дилер инициирует раунд сам.
+  Клиент может показывать флаг дилера как справочный, но сервер его не проверяет.
+- Готовые участники видны всем подписчикам комнаты в `GameView.readyUserIds` (id в порядке
+  членства в комнате). Readiness хранится в `GameState` в Redis вместе с остальным
+  состоянием и переживает рестарт сервера; рестарт Redis или истечение TTL сбрасывает её.
 
 ## 3. Публичное состояние: `GameView`
 
@@ -330,6 +358,10 @@ Mobile и другие игры вне scope.
       "score": 0
     }
   ],
+  "readyUserIds": [
+    "0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d",
+    "7c1e2d3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
+  ],
   "rules": {
     "bet": 10,
     "doubleBet": 20,
@@ -355,11 +387,14 @@ Mobile и другие игры вне scope.
 | `dealerCanDraw` | `boolean` | `true` только в `dealer_turn`: дилер может добрать одну карту или сказать «Хватит» |
 | `currentTurnUserId` | `string \| null` | Чей ход; `null` в `lobby`, `dealer_turn` и `settled` |
 | `scoreboard` | `ScoreboardEntry[]` | Накопленный счёт играющих, отсортирован по убыванию; без текущего дилера |
+| `readyUserIds` | `string[]` | Участники, отметившие готовность к следующему раунду; в порядке членства в комнате |
 | `rules` | `GameRules` | Правила MVP, одинаковые для всех |
 
 `dealerPlayer` всегда присутствует в ответах сервера: `null` в свежем `lobby` или выбранный
-дилер с банком. В `dealer_turn` `dealer.hidden` равен `false`, карты дилера приходят полностью,
-`dealerCanDraw` равен `true`, а `currentTurnUserId` остаётся `null`.
+дилер с банком. `readyUserIds` всегда присутствует и может быть пустым; флаг дилера в нём
+справочный и для старта не требуется. В `dealer_turn` `dealer.hidden` равен `false`, карты
+дилера приходят полностью, `dealerCanDraw` равен `true`, а `currentTurnUserId` остаётся
+`null`.
 
 ### 3.2 `Card`
 
@@ -518,6 +553,10 @@ interface DealerPlayerView {
       "score": 0
     }
   ],
+  "readyUserIds": [
+    "0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d",
+    "7c1e2d3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
+  ],
   "rules": {
     "bet": 10,
     "doubleBet": 20,
@@ -539,19 +578,20 @@ interface DealerPlayerView {
   записи. Чтение (`GET`) TTL не продлевает.
 - Сериализация — обычный `JSON.stringify`/`JSON.parse`; в состоянии только строки, числа,
   boolean, массивы и объекты, без `Date`, `Map` и функций. Timestamps в состояние не входят.
-- Запись выполняется после каждого изменения: выбор дилера (`set_dealer`), старт раунда,
-  `hit`/`stand`/`double`, авто-stand из-за отключения, расчёт раунда. Read-modify-write одной
-  комнаты сериализуется внутрипроцессным per-room lock, поэтому два действия не теряют
-  обновления.
+- Запись выполняется после каждого изменения: выбор дилера (`set_dealer`), готовность
+  (`set_ready`), старт раунда, `hit`/`stand`/`double`, авто-stand из-за отключения, расчёт
+  раунда. Read-modify-write одной комнаты сериализуется внутрипроцессным per-room lock,
+  поэтому два действия не теряют обновления.
 - При отсутствии ключа игра начинается с `lobby`: `round = 0`, пустые руки и scoreboard,
-  `dealerPlayer = null`, `dealerScores = []`. Чтение состояния не создаёт ключ; первая запись
-  появляется при `set_dealer` или старте раунда.
+  `dealerPlayer = null`, `dealerScores = []`, `readyUserIds = []`. Чтение состояния не
+  создаёт ключ; первая запись появляется при `set_dealer`, `set_ready` или старте раунда.
 - Повреждённое значение, включая вложенные карты, игроков, дилера, `dealerPlayer`,
-  `dealerScores`, scoreboard и rules, считается отсутствующим: ошибка пишется в лог (без
-  токенов), игра начинается с lobby, следующая запись перезаписывает ключ.
+  `dealerScores`, `readyUserIds`, scoreboard и rules, считается отсутствующим: ошибка
+  пишется в лог (без токенов), игра начинается с lobby, следующая запись перезаписывает ключ.
 - Снимок, записанный сервером до появления выбора дилера, не содержит `dealerPlayer` и
-  `dealerScores`. Он читается как «дилер не выбран» (`dealerPlayer = null`,
-  `dealerScores = []`) и повреждённым не считается; следующая запись добавляет оба поля.
+  `dealerScores`. Снимок, записанный до появления готовности, не содержит `readyUserIds`.
+  Оба читаются нормализованными (`dealerPlayer = null`, `dealerScores = []`,
+  `readyUserIds = []`) и повреждёнными не считаются; следующая запись добавляет поля.
 - В Redis хранится только игровое состояние. Токены, сессии, recovery-коды и другие
   секреты туда не попадают.
 
@@ -612,7 +652,8 @@ interface DealerPlayerView {
 |---|---|---|
 | `auth` | `{ "token": string, "roomId": string }` | Первый кадр; ровно один раз |
 | `set_dealer` | `{ "userId": string }` | В `lobby` или `settled`, только владелец комнаты |
-| `start_round` | `{}` | В `lobby` или `settled`; нужен выбранный дилер |
+| `set_ready` | `{ "ready": boolean }` | В `lobby` или `settled`, любой участник комнаты отмечает себя |
+| `start_round` | `{}` | В `lobby` или `settled`; только выбранный дилер, все подключённые не-дилеры готовы |
 | `hit` | `{}` | Свой ход в `player_turns` |
 | `stand` | `{}` | Свой ход в `player_turns` |
 | `double` | `{}` | Свой ход, ровно две карты, не блэкджек |
@@ -624,6 +665,7 @@ interface DealerPlayerView {
 ```json
 { "event": "auth", "data": { "token": "<session-token>", "roomId": "<uuid>" } }
 { "event": "set_dealer", "data": { "userId": "<uuid>" } }
+{ "event": "set_ready", "data": { "ready": true } }
 { "event": "start_round", "data": {} }
 { "event": "hit", "data": {} }
 { "event": "stand", "data": {} }
@@ -642,8 +684,11 @@ interface DealerPlayerView {
   дилером (`NOT_YOUR_TURN`); `dealer_hit` дополнительно требует `dealerCanDraw`;
 - для `set_dealer`: фаза (`WRONG_PHASE`) → владелец комнаты (`DEALER_FORBIDDEN`) → участник
   комнаты (`INVALID_DEALER`);
-- для `start_round`: фаза (`WRONG_PHASE`) → выбранный дилер (`DEALER_REQUIRED`) → наличие
-  подключённых не-дилеров (`NO_PLAYERS`) → лимит 12 играющих (`TABLE_FULL`).
+- для `set_ready`: валидность payload (`INVALID_ACTION`) → фаза (`WRONG_PHASE`);
+- для `start_round`: фаза (`WRONG_PHASE`) → выбранный дилер (`DEALER_REQUIRED`) → отправитель
+  является дилером (`NOT_DEALER`) → наличие подключённых не-дилеров (`NO_PLAYERS`) →
+  готовность всех подключённых не-дилеров (`PLAYERS_NOT_READY`) → лимит 12 играющих
+  (`TABLE_FULL`).
 
 ### 5.3 Кадры сервер → клиент
 
@@ -657,7 +702,7 @@ interface DealerPlayerView {
 
 ```json
 { "type": "auth_ok", "data": { "userId": "<uuid>" } }
-{ "type": "state", "data": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "scoreboard": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
+{ "type": "state", "data": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "scoreboard": [], "readyUserIds": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
 { "type": "error", "data": { "code": "ERR_BLACKJACK_WRONG_PHASE", "message": "Round is already in progress" } }
 ```
 
@@ -684,7 +729,7 @@ interface DealerPlayerView {
 Успех — `200`:
 
 ```json
-{ "game": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "scoreboard": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
+{ "game": { "roomId": "<uuid>", "round": 0, "phase": "lobby", "players": [], "dealerPlayer": null, "dealer": { "cards": [], "total": 0, "hidden": false }, "dealerCanDraw": false, "currentTurnUserId": null, "scoreboard": [], "readyUserIds": [], "rules": { "bet": 10, "doubleBet": 20, "dealerStandsOn": 17, "blackjackPayout": { "numerator": 3, "denominator": 2 }, "splitAllowed": false, "insuranceAllowed": false, "surrenderAllowed": false } } }
 ```
 
 - Ответ содержит те же поля `GameView`, что и `state`-кадр, включая `dealerPlayer`
@@ -709,13 +754,15 @@ interface DealerPlayerView {
 | Код | Где | Когда |
 |---|---|---|
 | `ERR_BLACKJACK_NOT_BLACKJACK` | WS auth, HTTP `409` | Операция над комнатой другой игры |
-| `ERR_BLACKJACK_WRONG_PHASE` | WS | `start_round`/`set_dealer` в `player_turns` или `dealer_turn`; `hit`/`stand`/`double` не в `player_turns`; `dealer_hit`/`dealer_stand` не в `dealer_turn` |
+| `ERR_BLACKJACK_WRONG_PHASE` | WS | `start_round`/`set_dealer`/`set_ready` в `player_turns` или `dealer_turn`; `hit`/`stand`/`double` не в `player_turns`; `dealer_hit`/`dealer_stand` не в `dealer_turn` |
 | `ERR_BLACKJACK_NOT_YOUR_TURN` | WS | Ход не принадлежит игроку (включая наблюдателя); `dealer_hit`/`dealer_stand` отправил не выбранный дилер |
 | `ERR_BLACKJACK_INVALID_ACTION` | WS | Невалидный `data`, повторный `auth`, не-`auth` до авторизации, `dealer_hit` без soft 17 |
 | `ERR_BLACKJACK_DOUBLE_NOT_ALLOWED` | WS | `double` не на первых двух картах, на блэкджеке или не в статусе `playing` |
 | `ERR_BLACKJACK_DEALER_REQUIRED` | WS | `start_round` без выбранного дилера или выбранный дилер больше не участник комнаты |
 | `ERR_BLACKJACK_DEALER_FORBIDDEN` | WS | `set_dealer` от пользователя, который не владелец комнаты |
 | `ERR_BLACKJACK_INVALID_DEALER` | WS | `set_dealer` с `userId`, которого нет среди участников комнаты |
+| `ERR_BLACKJACK_NOT_DEALER` | WS | `start_round` отправил не выбранный дилер |
+| `ERR_BLACKJACK_PLAYERS_NOT_READY` | WS | `start_round`, когда хотя бы один подключённый не-дилер не готов |
 | `ERR_BLACKJACK_NO_PLAYERS` | WS | `start_round` без подключённых не-дилеров |
 | `ERR_BLACKJACK_TABLE_FULL` | WS | `start_round` при более чем 12 подключённых играющих (дилер не считается) |
 | `ERR_BLACKJACK_DECK_EXHAUSTED` | WS | Очередной draw требует карту, но резерв колоды исчерпан |
@@ -730,8 +777,10 @@ interface DealerPlayerView {
 - `dealer_hit`/`dealer_stand`: актор — выбранный дилер (`NOT_YOUR_TURN`) → `dealer_hit`
   дополнительно требует soft 17 (`INVALID_ACTION`);
 - `set_dealer`: владелец (`DEALER_FORBIDDEN`) → участник комнаты (`INVALID_DEALER`);
-- `start_round`: выбранный дилер (`DEALER_REQUIRED`) → подключённые не-дилеры
-  (`NO_PLAYERS`) → лимит 12 играющих (`TABLE_FULL`).
+- `set_ready`: валидность payload (`INVALID_ACTION`) → фаза (`WRONG_PHASE`);
+- `start_round`: выбранный дилер (`DEALER_REQUIRED`) → отправитель является дилером
+  (`NOT_DEALER`) → подключённые не-дилеры (`NO_PLAYERS`) → готовность всех подключённых
+  не-дилеров (`PLAYERS_NOT_READY`) → лимит 12 играющих (`TABLE_FULL`).
 
 ## 8. Ограничения и вне scope
 
@@ -742,7 +791,8 @@ interface DealerPlayerView {
 - Нет split, insurance, surrender, нескольких колод, side bets и «подглядывания» дилера.
 - Дилер — только участник комнаты; выбирает его только владелец и только в `lobby`/`settled`.
   Дилер не ставит и не играет как игрок; сервер ведёт руку до 17, а на soft 17 дилер-игрок
-  может добрать ровно одну карту или сказать «Хватит». Дилер может быть офлайн: тогда
+  может добрать ровно одну карту или сказать «Хватит». Только дилер может начать раунд, и
+  для этого он должен быть подключён. После старта дилер может быть офлайн: тогда
   `dealer_turn` автоматически завершается `stand`; онлайн-дилер ждёт без таймаута. Смена
   дилера в `settled` возвращает просмотр раунда в `lobby` (номер раунда, scoreboard и банки
   сохраняются).
@@ -756,7 +806,11 @@ interface DealerPlayerView {
 - Нет grace-периода на переподключение: отключение играющего в свой ход сразу авто-стоит
   его; отключение дилера в `dealer_turn` сразу авто-стоит дилера. Для онлайн-дилера нет
   таймаута решения.
-- Наблюдатели не могут действовать в текущем раунде; они могут начать следующий из `settled`.
+- Наблюдатели не могут действовать в текущем раунде; из `settled` они могут отметить
+  готовность к следующему раунду, но начать его может только дилер.
+- Readiness не сбрасывается автоматически: участник остаётся готовым до отмены флага,
+  выхода из комнаты или потери состояния в Redis. Подключённый не-дилер без флага блокирует
+  `start_round` (`ERR_BLACKJACK_PLAYERS_NOT_READY`).
 - Leave/kick/delete комнаты во время раунда не меняют состав текущего раунда; открытые
   WebSocket-соединения немедленно отзываются (error `ERR_ROOM_NOT_FOUND` + close `4401`).
   leave/kick выбранного дилера не ломает идущий раунд, но делает выбор недействительным для
@@ -782,7 +836,7 @@ interface DealerPlayerView {
 Типы: `Suit`, `Rank`, `Card`, `Phase`, `PlayerStatus`, `HandOutcome`, `PlayerState`,
 `DealerState`, `ScoreboardEntry`, `DealerPlayer`, `DealerScoreEntry`, `DealerPlayerView`,
 `GameRules`, `GameView`, `DealerHand`, `GameState`, `BlackjackAction`, `ClientEvent`,
-`SetDealerClientEvent`, `ServerEvent`, `ErrorCode`, `BlackjackResult`.
+`SetDealerClientEvent`, `SetReadyClientEvent`, `ServerEvent`, `ErrorCode`, `BlackjackResult`.
 
 Изменение правил, формы `GameView`/`GameState`, кадров или кодов ошибок — изменение публичного
 контракта: сначала правка этого документа и типов, затем реализация.

@@ -55,6 +55,11 @@ export interface DealRoundContext {
   readonly dealerPlayer: DealerPlayer | null;
   /** Per-user dealer banks copied into the new state unchanged; the engine never credits them. */
   readonly dealerScores: readonly DealerScoreEntry[];
+  /**
+   * Readiness of room members for the next round. The service validates that every connected
+   * non-dealer is ready before dealing; the engine keeps the list across the new round.
+   */
+  readonly readyUserIds: readonly string[];
 }
 
 /** Per-player outcome of a settled round; the service applies these to the scoreboard. */
@@ -254,6 +259,7 @@ export function dealRound(
     dealer: { cards: dealerCards, total: handTotal(dealerCards) },
     currentTurnUserId: currentTurnUserId ?? null,
     scoreboard: [...context.scoreboard],
+    readyUserIds: [...context.readyUserIds],
     rules: context.rules,
   };
 
@@ -488,6 +494,7 @@ export function toView(state: GameState): GameView {
       dealerCanDraw: false,
       currentTurnUserId: null,
       scoreboard,
+      readyUserIds: [...state.readyUserIds],
       rules: state.rules,
     };
   }
@@ -508,6 +515,7 @@ export function toView(state: GameState): GameView {
       dealerCanDraw: false,
       currentTurnUserId: state.currentTurnUserId,
       scoreboard,
+      readyUserIds: [...state.readyUserIds],
       rules: state.rules,
     };
   }
@@ -526,6 +534,7 @@ export function toView(state: GameState): GameView {
     dealerCanDraw: state.phase === 'dealer_turn',
     currentTurnUserId: null,
     scoreboard,
+    readyUserIds: [...state.readyUserIds],
     rules: state.rules,
   };
 }

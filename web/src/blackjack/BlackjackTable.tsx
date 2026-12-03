@@ -196,7 +196,11 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
   const dealerTurn = game !== null && game.phase === 'dealer_turn';
   const currentPlayer = game?.players.find((player) => player.userId === currentUser?.id) ?? null;
   const canSelectDealer = connectionOpen && betweenRounds;
-  const canStartRound = connectionOpen && betweenRounds && dealerPlayer !== null && dealerIsMember;
+  const canStartRound =
+    connectionOpen && betweenRounds && isDealerPlayer && dealerPlayer !== null && dealerIsMember;
+  const currentUserReady =
+    currentUser !== null && (game?.readyUserIds.includes(currentUser.id) ?? false);
+  const canSetReady = connectionOpen && betweenRounds && !isDealerPlayer;
   const isMyTurn =
     connectionOpen &&
     game !== null &&
@@ -225,6 +229,10 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     }
 
     send({ event: 'set_dealer', data: { userId } });
+  };
+
+  const toggleReady = (): void => {
+    send({ event: 'set_ready', data: { ready: !currentUserReady } });
   };
 
   // Refresh right before the owner opens the list as well: a member could have joined while
@@ -310,6 +318,16 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               onSelectOpen={refreshMembers}
             />
 
+            <ReadinessSection
+              members={members}
+              dealerUserId={dealerPlayer?.userId ?? null}
+              readyUserIds={game.readyUserIds}
+              currentUserId={currentUser?.id ?? null}
+              canSetReady={canSetReady}
+              currentUserReady={currentUserReady}
+              onToggleReady={toggleReady}
+            />
+
             <Divider />
 
             <Stack component="section" aria-label={t('blackjack.players.title')} gap="sm">
@@ -341,6 +359,12 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               >
                 {t('blackjack.action.startRound')}
               </Button>
+
+              {betweenRounds && !isDealerPlayer ? (
+                <Text size="sm" c="dimmed" w="100%">
+                  {t('blackjack.start.dealerOnly')}
+                </Text>
+              ) : null}
 
               {dealerTurn ? (
                 isDealerPlayer ? (
@@ -429,6 +453,95 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
             </Stack>
           </>
         )}
+      </Stack>
+    </Paper>
+  );
+}
+
+interface ReadinessSectionProps {
+  readonly members: readonly RoomMember[];
+  readonly dealerUserId: string | null;
+  readonly readyUserIds: readonly string[];
+  readonly currentUserId: string | null;
+  readonly canSetReady: boolean;
+  readonly currentUserReady: boolean;
+  readonly onToggleReady: () => void;
+}
+
+/**
+ * Readiness of the room members for the next round. The server checks every connected
+ * non-dealer, so the list shows the flags of all members while the dealer is not required.
+ */
+function ReadinessSection({
+  members,
+  dealerUserId,
+  readyUserIds,
+  currentUserId,
+  canSetReady,
+  currentUserReady,
+  onToggleReady,
+}: ReadinessSectionProps) {
+  const { t } = useTranslation();
+  const ready = new Set(readyUserIds);
+
+  return (
+    <Paper
+      component="section"
+      aria-label={t('blackjack.ready.title')}
+      withBorder
+      radius="md"
+      p="md"
+    >
+      <Stack gap="sm">
+        <Group justify="space-between" gap="sm" wrap="wrap">
+          <Title order={3}>{t('blackjack.ready.title')}</Title>
+          {canSetReady ? (
+            <Button
+              size="xs"
+              variant={currentUserReady ? 'light' : 'filled'}
+              color={currentUserReady ? 'gray' : 'green'}
+              onClick={onToggleReady}
+            >
+              {currentUserReady ? t('blackjack.ready.unmark') : t('blackjack.ready.mark')}
+            </Button>
+          ) : null}
+        </Group>
+
+        <Text size="sm" c="dimmed">
+          {t('blackjack.ready.hint')}
+        </Text>
+
+        <Stack gap={6}>
+          {members.map((member) => {
+            const isDealer = member.user.id === dealerUserId;
+            const isReady = ready.has(member.user.id);
+            return (
+              <Group key={member.user.id} justify="space-between" gap="sm" wrap="wrap">
+                <Group gap="xs" wrap="wrap">
+                  <Text size="sm" fw={member.user.id === currentUserId ? 600 : 400}>
+                    {member.user.name}
+                  </Text>
+                  {member.user.id === currentUserId ? (
+                    <Badge size="xs" variant="outline">
+                      {t('room.member.you')}
+                    </Badge>
+                  ) : null}
+                </Group>
+                <Badge
+                  size="sm"
+                  variant="light"
+                  color={isDealer ? 'blue' : isReady ? 'green' : 'gray'}
+                >
+                  {isDealer
+                    ? t('blackjack.ready.dealer')
+                    : isReady
+                      ? t('blackjack.ready.badge.ready')
+                      : t('blackjack.ready.badge.notReady')}
+                </Badge>
+              </Group>
+            );
+          })}
+        </Stack>
       </Stack>
     </Paper>
   );
