@@ -13,7 +13,10 @@ import {
   toView,
 } from './blackjack.engine.js';
 import {
+  dealerForbidden,
+  dealerRequired,
   errorMessageOf,
+  invalidDealer,
   noConnectedPlayers,
   notBlackjackRoom,
   storageUnavailable,
@@ -22,6 +25,8 @@ import {
 import { GAME_STORE, type GameStore } from './blackjack.store.js';
 import {
   type BlackjackAction,
+  type DealerPlayer,
+  type DealerScoreEntry,
   type GameState,
   type GameView,
   MAX_ROUND_PLAYERS,
@@ -55,9 +60,44 @@ export class BlackjackService {
   }
 
   /**
-   * Starts a round for every connected room member. The round is built from the room member
-   * order and names, while the caller only supplies the presence snapshot. The scoreboard
-   * keeps entries for users who are not currently connected.
+   * Selects a room member as the dealer-player. Only the room owner may do it, only between
+   * rounds, and only a member of the same room. The target may be offline. Selecting another
+   * dealer in `settled` drops the finished round's view back to `lobby` while keeping the round
+   * number, the playing scoreboard and every dealer bank; selecting the same dealer is a no-op.
+   */
+  async setDealer(actor: AuthUser, roomId: string, userId: string): Promise<GameView> {
+    return this.withRoomLock(roomId, async () => {
+      const room = await this.loadBlackjackRoom(actor, roomId);
+      const current = (await this.loadState(roomId)) ?? createLobbyState(roomId);
+      if (current.phase === 'player_turns') {
+        throw wrongPhase('The dealer can only be selected between rounds');
+      }
+      if (room.role !== 'owner') {
+        throw dealerForbidden();
+      }
+      const member = room.members.find((candidate) => candidate.user.id === userId);
+      if (!member) {
+        throw invalidDealer();
+      }
+
+      const dealerPlayer: DealerPlayer = { userId: member.user.id, name: member.user.name };
+      const changed = current.dealerPlayer?.userId !== dealerPlayer.userId;
+      const base =
+        current.phase === 'settled' && changed
+          ? resetToLobby(current, dealerPlayer)
+          : { ...current, dealerPlayer };
+      const next = ensureDealerScore(base, dealerPlayer.userId);
+      await this.saveState(next);
+      return toView(next);
+    });
+  }
+
+  /**
+   * Starts a round for every connected room member except the selected dealer. The dealer may
+   * be offline: only their presence in the room is required. The round is built from the room
+   * member order and names, while the caller only supplies the presence snapshot. The
+   * scoreboard keeps entries for users who are not currently connected but never includes the
+   * dealer.
    */
   async startRound(
     actor: AuthUser,
@@ -71,9 +111,21 @@ export class BlackjackService {
         throw wrongPhase('Round is already in progress');
       }
 
+      const dealer = current.dealerPlayer;
+      const dealerMember = dealer
+        ? room.members.find((member) => member.user.id === dealer.userId)
+        : undefined;
+      if (!dealer || !dealerMember) {
+        throw dealerRequired();
+      }
+      const dealerPlayer: DealerPlayer = {
+        userId: dealerMember.user.id,
+        name: dealerMember.user.name,
+      };
+
       const connected = new Set(connectedUserIds);
       const players: RoundPlayerInput[] = room.members
-        .filter((member) => connected.has(member.user.id))
+        .filter((member) => connected.has(member.user.id) && member.user.id !== dealerPlayer.userId)
         .map((member) => ({ userId: member.user.id, name: member.user.name }));
       if (players.length === 0) {
         throw noConnectedPlayers();
@@ -85,14 +137,17 @@ export class BlackjackService {
         );
       }
 
-      const scoreboard = ensureScoreboard(current.scoreboard, players);
+      const withDealer = ensureDealerScore({ ...current, dealerPlayer }, dealerPlayer.userId);
+      const scoreboard = ensureScoreboard(withDealer.scoreboard, players);
       const dealt = dealRound(players, this.randomInt, {
         roomId,
-        round: current.round + 1,
+        round: withDealer.round + 1,
         scoreboard,
-        rules: current.rules,
+        rules: withDealer.rules,
+        dealerPlayer,
+        dealerScores: withDealer.dealerScores,
       });
-      const next = applyScoreboard(dealt);
+      const next = applySettlement(dealt);
       await this.saveState(next);
       return toView(next);
     });
@@ -103,7 +158,7 @@ export class BlackjackService {
     return this.withRoomLock(roomId, async () => {
       await this.loadBlackjackRoom(actor, roomId);
       const current = (await this.loadState(roomId)) ?? createLobbyState(roomId);
-      const next = applyScoreboard(applyAction(current, actor.id, action));
+      const next = applySettlement(applyAction(current, actor.id, action));
       await this.saveState(next);
       return toView(next);
     });
@@ -130,7 +185,7 @@ export class BlackjackService {
         return null;
       }
 
-      const next = applyScoreboard(applyAction(current, userId, 'stand'));
+      const next = applySettlement(applyAction(current, userId, 'stand'));
       await this.saveState(next);
       return toView(next);
     });
@@ -195,11 +250,49 @@ export function createLobbyState(roomId: string): GameState {
     phase: 'lobby',
     deck: [],
     players: [],
+    dealerPlayer: null,
+    dealerScores: [],
     dealer: { cards: [], total: 0 },
     currentTurnUserId: null,
     scoreboard: [],
     rules: BLACKJACK_RULES,
   };
+}
+
+/** Resets the finished round's view to `lobby`, keeping round, scoreboard and dealer banks. */
+function resetToLobby(state: GameState, dealerPlayer: DealerPlayer): GameState {
+  return {
+    ...state,
+    phase: 'lobby',
+    deck: [],
+    players: [],
+    dealerPlayer,
+    dealer: { cards: [], total: 0 },
+    currentTurnUserId: null,
+  };
+}
+
+/** Adds a zero bank for a newly selected dealer; an existing bank is never reset. */
+function ensureDealerScore(state: GameState, userId: string): GameState {
+  if (state.dealerScores.some((entry) => entry.userId === userId)) {
+    return state;
+  }
+  return { ...state, dealerScores: [...state.dealerScores, { userId, score: 0 }] };
+}
+
+/** Adds one settlement delta to the bank of `userId`, creating the entry when it is missing. */
+function addDealerDelta(
+  dealerScores: readonly DealerScoreEntry[],
+  userId: string,
+  delta: number,
+): readonly DealerScoreEntry[] {
+  const index = dealerScores.findIndex((entry) => entry.userId === userId);
+  if (index === -1) {
+    return [...dealerScores, { userId, score: delta }];
+  }
+  return dealerScores.map((entry, entryIndex) =>
+    entryIndex === index ? { ...entry, score: entry.score + delta } : entry,
+  );
 }
 
 function ensureScoreboard(
@@ -222,11 +315,13 @@ function ensureScoreboard(
 }
 
 /**
- * Adds the settlement deltas to the scoreboard when the engine has just moved the state to
- * `settled`. Both `dealRound` and `applyAction` can settle immediately, so the deltas come
- * from `state.players` rather than from a separate `finishRound` return value.
+ * Applies the settlement to the playing scoreboard and to the dealer bank when the engine has
+ * just moved the state to `settled`. Both `dealRound` and `applyAction` can settle
+ * immediately, so the deltas come from `state.players` rather than from a separate
+ * `finishRound` return value. The dealer bank grows by `-sum(player.net)` exactly once per
+ * settled round; the dealer is never added to the playing scoreboard.
  */
-function applyScoreboard(state: GameState): GameState {
+function applySettlement(state: GameState): GameState {
   if (state.phase !== 'settled') {
     return state;
   }
@@ -246,7 +341,18 @@ function applyScoreboard(state: GameState): GameState {
       score: (existing?.score ?? 0) + player.net,
     });
   }
-  return { ...state, scoreboard: sortScoreboard([...entries.values()]) };
+
+  const dealer = state.dealerPlayer;
+  let dealerScores = state.dealerScores;
+  if (dealer) {
+    const playersNet = state.players.reduce(
+      (sum, player) => (player.outcome === null ? sum : sum + player.net),
+      0,
+    );
+    dealerScores = addDealerDelta(state.dealerScores, dealer.userId, -playersNet);
+  }
+
+  return { ...state, scoreboard: sortScoreboard([...entries.values()]), dealerScores };
 }
 
 function sortScoreboard(entries: readonly ScoreboardEntry[]): readonly ScoreboardEntry[] {

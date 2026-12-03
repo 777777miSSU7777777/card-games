@@ -244,18 +244,21 @@ rm -f /tmp/cg-*   # токены и invite-коды из временных фа
 ## 7. Проверка блекджека через WebSocket и HTTP
 
 Сервер должен быть запущен, `/health` — 200. Нужны два пользователя: **A** — владелец
-комнаты, **B** — приглашённый. Сценарий печатает токены, `roomId` и карты в терминал: не
-копируйте их в issues, чаты и публичные логи. Временные файлы `/tmp/cg-bj-*` и
-`/tmp/cg-blackjack-check.mjs` удалите после проверки (команда в конце раздела).
+комнаты, **B** — приглашённый. Сценарий проверяет выбор игрока-дилера: старт без дилера,
+ошибки прав, банк дилера, смену дилера и офлайн-дилера. Он сохраняет токены и `roomId` в
+файлы `/tmp/cg-bj-*` и печатает карты в терминал: не копируйте токены в issues, чаты и
+публичные логи. Временные файлы `/tmp/cg-bj-*` и `/tmp/cg-blackjack-dealer-check.mjs` удалите
+после проверки (команда в конце раздела).
 
 Драйвер использует глобальные `WebSocket` и `fetch` Node 26 — новые зависимости не нужны.
-Он подключает два сокета, авторизуется, начинает раунды и отправляет доступные действия
-(`hit`/`stand`/`double`), пока все три не будут проверены; карты случайны, поэтому точные
-суммы и порядок действий в выводе могут отличаться.
+Он подключает два сокета, авторизуется, выбирает дилера, играет раунды и сверяет банк дилера
+с `-sum(player.net)`; карты случайны, поэтому суммы и исходы в выводе могут отличаться. Если
+сервер запущен не на 8080, задайте `BASE` и `WS` перед запуском (например,
+`BASE=http://localhost:8090/api/v1 WS=ws://localhost:8090/api/v1/blackjack/ws`).
 
 ```bash
-BASE=http://localhost:8080/api/v1
-WS=ws://localhost:8080/api/v1/blackjack/ws
+BASE=${BASE:-http://localhost:8080/api/v1}
+WS=${WS:-ws://localhost:8080/api/v1/blackjack/ws}
 J='content-type: application/json'
 
 # 0. Два игрока: A — владелец комнаты, B — приглашённый
@@ -272,192 +275,401 @@ CODE=$(node -e 'process.stdout.write(require("/tmp/cg-bj-room.json").room.invite
 curl -s -X POST "$BASE/rooms/join" -H "$J" -H "authorization: Bearer $B" \
   -d "{\"inviteCode\":\"$CODE\"}" > /dev/null
 
-# 2. HTTP-снимок до раунда: lobby, round=0, пустые руки и scoreboard
+# 2. HTTP-снимок до выбора дилера: lobby, round=0, dealerPlayer=null, пустые руки и scoreboard
 curl -s "$BASE/rooms/$ROOM/blackjack" -H "authorization: Bearer $A"; echo
 
-# 3. Драйвер на Node 26: два WebSocket, auth, start_round, hit/stand/double и сверка с GET
-cat > /tmp/cg-blackjack-check.mjs <<'EOF'
-// Minimal blackjack smoke driver: uses Node 26 global WebSocket and fetch, no dependencies.
+# 3. Драйвер на Node 26: два WebSocket, выбор дилера, банк, смена и офлайн-дилер
+cat > /tmp/cg-blackjack-dealer-check.mjs <<'EOF'
+// Blackjack dealer-player smoke driver: Node 26 global WebSocket/fetch, no dependencies.
+// Usage: node cg-blackjack-dealer-check.mjs <httpBase> <wsUrl> <roomId> <tokenA> <tokenB>
+// A is the room owner, B is an invited member.
 const [httpBase, wsUrl, roomId, tokenA, tokenB] = process.argv.slice(2);
 
-function connect(token) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
-    const client = {
-      ws,
-      userId: null,
-      state: null,
-      states: [],
-      cursor: 0,
-      waiters: [],
-      send(event) {
-        ws.send(JSON.stringify({ event, data: {} }));
-      },
-      waitState(predicate, timeoutMs = 8000) {
-        return new Promise((res, rej) => {
-          const check = () => {
-            while (client.cursor < client.states.length) {
-              const state = client.states[client.cursor++];
-              if (predicate(state)) {
-                cleanup();
-                res(state);
-                return;
-              }
-            }
-          };
-          const cleanup = () => {
-            clearTimeout(timer);
-            client.waiters = client.waiters.filter((waiter) => waiter !== check);
-          };
-          const timer = setTimeout(() => {
-            cleanup();
-            rej(new Error('state timeout'));
-          }, timeoutMs);
-          client.waiters.push(check);
-          check();
-        });
-      },
-      close() {
-        ws.close(1000);
-      },
-    };
+let failures = 0;
+function check(label, ok, detail = '') {
+  if (!ok) failures += 1;
+  console.log('%s %s%s', ok ? 'PASS' : 'FAIL', label, detail ? ` (${detail})` : '');
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function makeQueue() {
+  const items = [];
+  const waiters = new Set();
+  let cursor = 0;
+  function scan() {
+    for (const waiter of [...waiters]) {
+      const index = items.findIndex((item, position) => position >= cursor && waiter.predicate(item));
+      if (index === -1) continue;
+      cursor = index + 1;
+      clearTimeout(waiter.timer);
+      waiters.delete(waiter);
+      waiter.resolve(items[index]);
+    }
+  }
+  return {
+    push(item) {
+      items.push(item);
+      scan();
+    },
+    wait(predicate, label, timeoutMs = 8000) {
+      return new Promise((resolve, reject) => {
+        const waiter = { predicate, resolve, timer: null };
+        waiter.timer = setTimeout(() => {
+          waiters.delete(waiter);
+          reject(new Error(`${label} timeout`));
+        }, timeoutMs);
+        waiters.add(waiter);
+        scan();
+      });
+    },
+  };
+}
+
+async function connect(token) {
+  const ws = new WebSocket(wsUrl);
+  const states = makeQueue();
+  const errors = makeQueue();
+  const client = {
+    ws,
+    userId: null,
+    state: null,
+    states,
+    errors,
+    send(event, data = {}) {
+      ws.send(JSON.stringify({ event, data }));
+    },
+    waitState(predicate, label, timeoutMs) {
+      return states.wait(predicate, label, timeoutMs);
+    },
+    waitError(code, label, timeoutMs) {
+      return errors.wait((error) => error.code === code, label, timeoutMs);
+    },
+    close() {
+      ws.close(1000);
+    },
+  };
+  const auth = new Promise((resolve, reject) => {
     ws.addEventListener('open', () =>
       ws.send(JSON.stringify({ event: 'auth', data: { token, roomId } })),
     );
     ws.addEventListener('message', (event) => {
       const frame = JSON.parse(event.data);
-      if (frame.type === 'auth_ok') client.userId = frame.data.userId;
+      if (frame.type === 'auth_ok') {
+        client.userId = frame.data.userId;
+        resolve(client);
+      }
       if (frame.type === 'state') {
         client.state = frame.data;
-        client.states.push(frame.data);
-        for (const waiter of [...client.waiters]) waiter();
+        states.push(frame.data);
       }
-      if (frame.type === 'error') console.error('error frame:', frame.data.code, frame.data.message);
+      if (frame.type === 'error') errors.push(frame.data);
     });
     ws.addEventListener('error', () => reject(new Error('websocket error')));
     ws.addEventListener('close', (event) => {
       if (event.code !== 1000) console.error('socket closed:', event.code);
     });
-    resolve(client);
   });
+  await auth;
+  return client;
 }
 
-const waitLobby = (client) => client.waitState((state) => state.phase === 'lobby' && state.round === 0);
+async function getJson(path, token) {
+  const response = await fetch(`${httpBase}${path}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+const sumNet = (players) => players.reduce((sum, player) => sum + player.net, 0);
+
+async function playTurn(client, label) {
+  const state = client.state;
+  const player = state.players.find((candidate) => candidate.userId === state.currentTurnUserId);
+  console.log(
+    '%s: round %d, %s total=%d bet=%d -> stand',
+    label,
+    state.round,
+    player.name,
+    player.total,
+    player.bet,
+  );
+  const next = client.waitState(
+    (current) => current.phase !== 'player_turns' || current.currentTurnUserId !== player.userId,
+    `${label} next turn`,
+  );
+  client.send('stand');
+  await next;
+}
+
+async function playRound(client, label) {
+  while (client.state.phase === 'player_turns') {
+    await playTurn(client, label);
+  }
+  return client.state;
+}
+
 const a = await connect(tokenA);
 const b = await connect(tokenB);
-await Promise.all([waitLobby(a), waitLobby(b)]);
-console.log('auth ok: A=%s B=%s; both see lobby, round=0', a.userId, b.userId);
-
-const byUser = new Map([
-  [a.userId, a],
-  [b.userId, b],
+await Promise.all([
+  a.waitState((state) => state.phase === 'lobby' && state.round === 0, 'A lobby'),
+  b.waitState((state) => state.phase === 'lobby' && state.round === 0, 'B lobby'),
 ]);
-const used = new Set();
+check('auth ok for both sockets', Boolean(a.userId && b.userId), `A=${a.userId} B=${b.userId}`);
 
-function chooseAction(player) {
-  if (!used.has('hit') && player.cards.length === 2 && player.total <= 11) return 'hit';
-  if (!used.has('double') && player.cards.length === 2 && player.total < 21) return 'double';
-  return 'stand';
-}
-
-async function playRound() {
-  while (a.state.phase === 'player_turns') {
-    const state = a.state;
-    const player = state.players.find((candidate) => candidate.userId === state.currentTurnUserId);
-    const action = chooseAction(player);
-    used.add(action);
-    console.log(
-      'round %d: %s total=%d bet=%d -> %s',
-      state.round,
-      player.name,
-      player.total,
-      player.bet,
-      action,
-    );
-    const next = a.waitState(
-      (current) =>
-        current.phase !== 'player_turns' ||
-        current.currentTurnUserId !== player.userId ||
-        current.players.find((candidate) => candidate.userId === player.userId)?.cards.length !==
-          player.cards.length,
-    );
-    byUser.get(player.userId).send(action);
-    await next;
-  }
-}
-
-for (let attempt = 0; attempt < 5 && used.size < 3; attempt += 1) {
-  const { phase } = a.state;
-  if (phase === 'lobby' || phase === 'settled') {
-    const started = a.waitState(
-      (state) => state.phase === 'player_turns' || state.phase === 'settled',
-    );
-    a.send('start_round');
-    await started;
-  }
-  await playRound();
-}
-
-const finalState = a.state;
-console.log(
-  'final: round=%d phase=%s dealer.hidden=%s dealer.total=%d',
-  finalState.round,
-  finalState.phase,
-  finalState.dealer.hidden,
-  finalState.dealer.total,
-);
-console.log('actions used:', [...used].join(','));
-for (const player of finalState.players) {
-  console.log('player %s outcome=%s net=%d', player.name, player.outcome, player.net);
-}
-console.log(
-  'scoreboard:',
-  finalState.scoreboard.map((entry) => `${entry.name}=${entry.score}`).join(', '),
+const before = await getJson(`/rooms/${roomId}/blackjack`, tokenA);
+check(
+  'GET before selection: lobby with dealerPlayer null',
+  before.status === 200 &&
+    before.body.game.phase === 'lobby' &&
+    before.body.game.dealerPlayer === null,
+  `status ${before.status}`,
 );
 
-const response = await fetch(`${httpBase}/rooms/${roomId}/blackjack`, {
-  headers: { authorization: `Bearer ${tokenA}` },
-});
-const snapshot = await response.json();
-console.log(
-  'GET /rooms/:id/blackjack -> %d, snapshot matches last WS state: %s',
-  response.status,
-  JSON.stringify(snapshot.game) === JSON.stringify(finalState),
+// 1. start_round without a selected dealer is rejected.
+const startWithoutDealer = a.waitError(
+  'ERR_BLACKJACK_DEALER_REQUIRED',
+  'start_round without dealer',
 );
-if (used.size < 3) process.exitCode = 1;
+a.send('start_round');
+await startWithoutDealer;
+await delay(150);
+check(
+  'start_round without dealer: ERR_BLACKJACK_DEALER_REQUIRED, still lobby',
+  a.state.phase === 'lobby' && a.state.dealerPlayer === null,
+);
+
+// 2. Only the owner selects the dealer; a non-member is rejected too.
+const forbidden = b.waitError(
+  'ERR_BLACKJACK_DEALER_FORBIDDEN',
+  'set_dealer by non-owner',
+);
+b.send('set_dealer', { userId: a.userId });
+await forbidden;
+check('set_dealer by non-owner: ERR_BLACKJACK_DEALER_FORBIDDEN', true);
+
+const invalidDealer = a.waitError(
+  'ERR_BLACKJACK_INVALID_DEALER',
+  'set_dealer with non-member',
+);
+a.send('set_dealer', { userId: '11111111-1111-4111-8111-111111111111' });
+await invalidDealer;
+await delay(150);
+check(
+  'set_dealer with non-member: ERR_BLACKJACK_INVALID_DEALER, no dealer selected',
+  a.state.dealerPlayer === null,
+);
+
+// 3. Owner selects B as the dealer.
+const selectedOnA = a.waitState(
+  (state) => state.dealerPlayer?.userId === b.userId,
+  'A sees selected dealer',
+);
+const selectedOnB = b.waitState(
+  (state) => state.dealerPlayer?.userId === b.userId,
+  'B sees selected dealer',
+);
+a.send('set_dealer', { userId: b.userId });
+const [selectedA, selectedB] = await Promise.all([selectedOnA, selectedOnB]);
+check(
+  'state on both sockets: dealerPlayer B, selected dealer not in players/scoreboard',
+  selectedA.dealerPlayer.name === selectedB.dealerPlayer.name &&
+    selectedA.players.length === 0 &&
+    selectedA.scoreboard.length === 0 &&
+    selectedA.dealer.cards.length === 0,
+  `dealer=${selectedA.dealerPlayer.name}`,
+);
+
+const afterSelect = await getJson(`/rooms/${roomId}/blackjack`, tokenA);
+check(
+  'GET after selection: dealerPlayer B with bank 0',
+  afterSelect.status === 200 &&
+    afterSelect.body.game.dealerPlayer?.userId === b.userId &&
+    afterSelect.body.game.dealerPlayer.score === 0,
+  `status ${afterSelect.status}`,
+);
+
+// 4. A starts the round and plays alone; B is the dealer and cannot bet or act.
+const roundOne = a.waitState(
+  (state) => state.round === 1 && (state.phase === 'player_turns' || state.phase === 'settled'),
+  'round 1 start',
+);
+a.send('start_round');
+let state = await roundOne;
+check(
+  'round 1: dealer B is not in players and not in scoreboard',
+  !state.players.some((player) => player.userId === b.userId) &&
+    !state.scoreboard.some((entry) => entry.userId === b.userId) &&
+    state.players.length === 1,
+  `players=${state.players.length}`,
+);
+check(
+  'round 1: dealer hand is hidden during player turns',
+  state.phase !== 'player_turns' || (state.dealer.hidden === true && state.dealer.cards.length === 1),
+);
+state = await playRound(a, 'A');
+const bankB = state.dealerPlayer.score;
+check(
+  'round 1 settled: dealer bank B = -sum(player.net)',
+  bankB === -sumNet(state.players),
+  `bank=${bankB} sumNet=${sumNet(state.players)}`,
+);
+const scoreA = state.scoreboard.find((entry) => entry.userId === a.userId)?.score;
+check(
+  'round 1 settled: only A is on the scoreboard',
+  scoreA !== undefined && !state.scoreboard.some((entry) => entry.userId === b.userId),
+);
+
+// 5. Selecting the same dealer in settled is a no-op.
+const sameDealer = a.waitState(
+  (s) => s.phase === 'settled' && s.dealerPlayer?.userId === b.userId,
+  'same dealer no-op',
+);
+a.send('set_dealer', { userId: b.userId });
+state = await sameDealer;
+check(
+  'same dealer in settled: phase and round unchanged',
+  state.phase === 'settled' && state.round === 1 && state.players.length === 1,
+);
+
+// 6. Changing the dealer in settled returns the room to lobby but keeps round and scoreboard.
+const switched = a.waitState(
+  (s) => s.phase === 'lobby' && s.dealerPlayer?.userId === a.userId,
+  'dealer switch to A',
+);
+a.send('set_dealer', { userId: a.userId });
+state = await switched;
+check(
+  'dealer switch in settled: lobby, round kept, A bank 0, A hidden from scoreboard as dealer',
+  state.round === 1 &&
+    state.players.length === 0 &&
+    state.dealer.cards.length === 0 &&
+    state.currentTurnUserId === null &&
+    !state.scoreboard.some((entry) => entry.userId === a.userId) &&
+    state.dealerPlayer.score === 0,
+  JSON.stringify({ round: state.round, dealer: state.dealerPlayer }),
+);
+
+// 7. B starts the next round as a player while A deals; the banks are per user.
+const roundTwo = b.waitState(
+  (s) => s.round === 2 && (s.phase === 'player_turns' || s.phase === 'settled'),
+  'round 2 start',
+);
+b.send('start_round');
+state = await roundTwo;
+check(
+  'round 2: any member may start, dealer A is not in players/scoreboard',
+  !state.players.some((player) => player.userId === a.userId) &&
+    !state.scoreboard.some((entry) => entry.userId === a.userId) &&
+    state.players.length === 1,
+);
+state = await playRound(b, 'B');
+const bankA = state.dealerPlayer.score;
+check(
+  'round 2 settled: dealer bank A = -sum(player.net)',
+  bankA === -sumNet(state.players),
+  `bank=${bankA} sumNet=${sumNet(state.players)}`,
+);
+
+// 8. Switching back to B shows B's preserved bank.
+const backToB = a.waitState(
+  (s) => s.phase === 'lobby' && s.dealerPlayer?.userId === b.userId,
+  'dealer switch back to B',
+);
+a.send('set_dealer', { userId: b.userId });
+state = await backToB;
+check(
+  'dealer switch back: B keeps the bank earned in round 1',
+  state.dealerPlayer.score === bankB,
+  `bank=${state.dealerPlayer.score} expected=${bankB}`,
+);
+check(
+  'dealer switch back: A returns to the scoreboard with the preserved score',
+  state.scoreboard.find((entry) => entry.userId === a.userId)?.score === scoreA,
+  `score=${state.scoreboard.find((entry) => entry.userId === a.userId)?.score} expected=${scoreA}`,
+);
+
+// 9. The dealer may be offline: B disconnects, A starts and plays round 3 alone.
+const bClosed = new Promise((resolve) => b.ws.addEventListener('close', () => resolve()));
+b.close();
+await bClosed;
+await delay(200);
+const roundThree = a.waitState(
+  (s) => s.round === 3 && (s.phase === 'player_turns' || s.phase === 'settled'),
+  'round 3 start with offline dealer',
+);
+a.send('start_round');
+state = await roundThree;
+check(
+  'offline dealer: round starts without B and B stays out of players',
+  state.players.length === 1 && state.players[0].userId === a.userId,
+);
+state = await playRound(a, 'A');
+check(
+  'offline dealer: bank B grew by -sum(player.net) of round 3',
+  state.dealerPlayer.score === bankB + -sumNet(state.players),
+  `bank=${state.dealerPlayer.score} expected=${bankB + -sumNet(state.players)}`,
+);
+
+const finalSnapshot = await getJson(`/rooms/${roomId}/blackjack`, tokenA);
+check(
+  'GET after offline round matches the last WS state',
+  finalSnapshot.status === 200 &&
+    JSON.stringify(finalSnapshot.body.game) === JSON.stringify(state),
+  `status ${finalSnapshot.status}`,
+);
 
 a.close();
-b.close();
+console.log(failures === 0 ? '\nAll dealer checks passed.' : `\n${failures} check(s) failed.`);
+if (failures > 0) process.exitCode = 1;
+
 EOF
 
-node /tmp/cg-blackjack-check.mjs "$BASE" "$WS" "$ROOM" "$A" "$B"
+node /tmp/cg-blackjack-dealer-check.mjs "$BASE" "$WS" "$ROOM" "$A" "$B"
 
-# 4. Состояние раунда в Redis: ключ комнаты, TTL 24 ч, JSON с колодой и scoreboard
+# 4. Состояние раунда в Redis: ключ комнаты, TTL 24 ч, JSON с дилером, банками и scoreboard
 KEY="cg:blackjack:game:$ROOM"
 docker compose -f infra/docker-compose.yml exec -T redis redis-cli --scan --pattern "$KEY"
 docker compose -f infra/docker-compose.yml exec -T redis redis-cli TTL "$KEY"     # 0 < TTL <= 86400
 docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
-  node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const g=JSON.parse(s);console.log("round",g.round,"phase",g.phase,"deck",g.deck.length,"scoreboard",JSON.stringify(g.scoreboard))})'
+  node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const g=JSON.parse(s);console.log("round",g.round,"phase",g.phase,"deck",g.deck.length,"dealerPlayer",JSON.stringify(g.dealerPlayer),"dealerScores",JSON.stringify(g.dealerScores),"scoreboard",JSON.stringify(g.scoreboard))})'
 ```
 
 Что должно быть в ответах:
 
-- `GET /rooms/:id/blackjack` до старта — `200` и `{"game":{"round":0,"phase":"lobby",
-  "players":[],"dealer":{"cards":[],"total":0,"hidden":false},"scoreboard":[],...}}`;
+- `GET /rooms/:id/blackjack` до выбора дилера — `200` и `{"game":{"round":0,"phase":"lobby",
+  "players":[],"dealerPlayer":null,"dealer":{"cards":[],"total":0,"hidden":false},
+  "scoreboard":[],...}}`;
 - оба сокета получают `{"type":"auth_ok","data":{"userId":"..."}}`, затем `state` с одинаковым
   `GameView` для всей комнаты;
-- после `start_round` — `phase: "player_turns"`, у каждого игрока две карты, в
-  `dealer.cards` ровно одна открытая карта и `dealer.hidden: true` (закрытой карты в JSON нет);
-- `hit`/`stand`/`double` принимаются только в свой ход; `double` увеличивает `bet` до 20,
-  даёт одну карту и сразу завершает ход; на 21 и переборе ход завершается автоматически;
-- после последнего действия — `phase: "settled"`, `dealer.hidden: false` со всеми картами,
-  у игроков заполнены `outcome` и `net`, scoreboard содержит суммы (может быть отрицательной);
-- последний `state` по WebSocket совпадает с `GET /rooms/:id/blackjack` — драйвер печатает
-  `snapshot matches last WS state: true`;
-- драйвер печатает `actions used:` со всеми тремя действиями (порядок зависит от карт; если
-  оба игрока получили блэкджек, раунд завершается без действий, и драйвер начинает следующий);
-- ключ Redis существует, `TTL` положительный и не больше `86400`, а JSON содержит `deck` и
-  закрытую карту дилера; токенов, сессий и recovery-кодов в значении нет.
+- `start_round` без дилера — кадр `error` с `ERR_BLACKJACK_DEALER_REQUIRED`; состояние остаётся
+  `lobby` и не меняется;
+- `set_dealer` от B (не владельца) — `ERR_BLACKJACK_DEALER_FORBIDDEN`; `set_dealer` с `userId`
+  не-участника — `ERR_BLACKJACK_INVALID_DEALER`;
+- после выбора B владельцем `state` на обоих сокетах и `GET` содержат
+  `dealerPlayer {"userId": B, "name": ..., "score": 0}`, а `players` и `scoreboard` пусты;
+- раунд 1 играет только A: B-дилер не в `players` и не в `scoreboard`, у дилера в
+  `player_turns` ровно одна открытая карта и `hidden: true` (закрытой карты в JSON нет);
+- после завершения хода A (`stand` или сразу при блэкджеке) — `phase: "settled"`,
+  `dealer.hidden: false` со всеми картами, у A заполнены `outcome` и `net`, банк B равен
+  `-sum(player.net)` (при `net = -10` банк `+10`), в `scoreboard` только A;
+- повторный `set_dealer` на B в `settled` — no-op: `phase`, `round` и `players` не меняются;
+- смена дилера в `settled` на A — `lobby`: `players: []`, `dealer.cards: []`,
+  `currentTurnUserId: null`; `round` и scoreboard сохранены, A как текущий дилер скрыт из
+  `scoreboard`, его банк 0;
+- раунд 2 стартует B как не-дилер (старт доступен любому участнику); A-дилер не в `players` и
+  не в `scoreboard`, банк A после расчёта равен `-sum(player.net)`;
+- переключение обратно на B показывает сохранённый банк B из раунда 1, а A возвращается в
+  `scoreboard` с прежним счётом — банки и scoreboard ведутся per-user и не сбрасываются;
+- офлайн-дилер: после закрытия сокета B раунд 3 стартует и играется только A; банк B растёт
+  на `-sum(player.net)` этого раунда, а `GET` совпадает с последним `state`;
+- драйвер печатает `All dealer checks passed.`; если хоть одна проверка не прошла — `FAIL` и
+  код возврата `1`;
+- ключ Redis существует, `TTL` положительный и не больше `86400`, а JSON содержит `deck`,
+  `dealerPlayer`, `dealerScores` (в нём записи обоих дилеров) и scoreboard; закрытая карта
+  дилера лежит в `dealer.cards`; токенов, сессий и recovery-кодов в значении нет.
 
 Дополнительные проверки после основного сценария:
 
@@ -465,14 +677,20 @@ docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
   `DELETE /rooms/:id/members/:userId` сервер отправляет затронутому сокету кадр
   `error` с `ERR_ROOM_NOT_FOUND` и закрывает его кодом `4401`; `DELETE /rooms/:id` закрывает
   все сокеты комнаты. Остальные сокеты продолжают получать `state`.
-- **Лимит стола.** При 13 подключённых участниках `start_round` возвращает
-  `ERR_BLACKJACK_TABLE_FULL` (не `1011`); 12 игроков раздаются, 26 карт остаются резервом.
-  При 12 игроках добор дилера обычно укладывается в этот резерв. Если резерв всё же исчерпан
-  (защитный редкий сценарий), приходит `ERR_BLACKJACK_DECK_EXHAUSTED`, сервер не закрывает
-  сокет generic-кодом `1011`; раунд при этом остаётся в `player_turns`, `start_round`
-  недоступен, а восстановление возможно только через истечение TTL (24 ч) или рестарт Redis
-  (состояние сбрасывается в `lobby`). Рестарт сервера состояние сохраняет и сам по себе не
-  помогает.
+- **Смена дилера во время раунда.** `set_dealer` в `player_turns` возвращает
+  `ERR_BLACKJACK_WRONG_PHASE` и не меняет состояние; менять дилера можно только в `lobby` и
+  `settled`.
+- **Leave/kick дилера.** Выбор остаётся в состоянии, но становится недействительным:
+  `start_round` отвечает `ERR_BLACKJACK_DEALER_REQUIRED`, пока владелец не выберет другого;
+  банк вышедшего сохраняется, а идущий раунд доигрывается сервером (если он был).
+- **Лимит стола.** При 13 подключённых не-дилерах `start_round` возвращает
+  `ERR_BLACKJACK_TABLE_FULL` (не `1011`); дилер в лимит не входит, поэтому за столом может быть
+  12 играющих плюс дилер — 26 карт на раздачу, 26 остаются резервом. При 12 играющих добор
+  дилера обычно укладывается в этот резерв. Если резерв всё же исчерпан (защитный редкий
+  сценарий), приходит `ERR_BLACKJACK_DECK_EXHAUSTED`, сервер не закрывает сокет generic-кодом
+  `1011`; раунд при этом остаётся в `player_turns`, `start_round` недоступен, а восстановление
+  возможно только через истечение TTL (24 ч) или рестарт Redis (состояние сбрасывается в
+  `lobby`). Рестарт сервера состояние сохраняет и сам по себе не помогает.
 - **Повреждённый Redis.** Если подменить значение ключа на JSON с `players: [null]`,
   `GET /rooms/:id/blackjack` вернёт `lobby`, а не невалидный `GameView`; следующая запись
   перезапишет ключ.
@@ -482,16 +700,31 @@ docker compose -f infra/docker-compose.yml exec -T redis redis-cli GET "$KEY" |
 Пример вывода (карты и исходы случайны, суммы будут другими):
 
 ```text
-round 1: Блэкджек A total=18 bet=10 -> double
-round 1: Блэкджек B total=19 bet=10 -> stand
-round 2: Блэкджек A total=9 bet=10 -> hit
-round 2: Блэкджек A total=13 bet=10 -> stand
-final: round=2 phase=settled dealer.hidden=false dealer.total=20
-actions used: double,stand,hit
-player Блэкджек A outcome=win net=20
-player Блэкджек B outcome=lose net=-10
-scoreboard: Блэкджек A=20, Блэкджек B=-10
-GET /rooms/:id/blackjack -> 200, snapshot matches last WS state: true
+PASS auth ok for both sockets (A=..., B=...)
+PASS GET before selection: lobby with dealerPlayer null (status 200)
+PASS start_round without dealer: ERR_BLACKJACK_DEALER_REQUIRED, still lobby
+PASS set_dealer by non-owner: ERR_BLACKJACK_DEALER_FORBIDDEN
+PASS set_dealer with non-member: ERR_BLACKJACK_INVALID_DEALER, no dealer selected
+PASS state on both sockets: dealerPlayer B, selected dealer not in players/scoreboard
+PASS GET after selection: dealerPlayer B with bank 0 (status 200)
+PASS round 1: dealer B is not in players and not in scoreboard (players=1)
+PASS round 1: dealer hand is hidden during player turns
+A: round 1, Блэкджек A total=18 bet=10 -> stand
+PASS round 1 settled: dealer bank B = -sum(player.net) (bank=10 sumNet=-10)
+PASS round 1 settled: only A is on the scoreboard
+PASS same dealer in settled: phase and round unchanged
+PASS dealer switch in settled: lobby, round kept, A bank 0, A hidden from scoreboard as dealer
+PASS round 2: any member may start, dealer A is not in players/scoreboard
+B: round 2, Блэкджек B total=13 bet=10 -> stand
+PASS round 2 settled: dealer bank A = -sum(player.net) (bank=10 sumNet=-10)
+PASS dealer switch back: B keeps the bank earned in round 1 (bank=10 expected=10)
+PASS dealer switch back: A returns to the scoreboard with the preserved score (score=-10 expected=-10)
+PASS offline dealer: round starts without B and B stays out of players
+A: round 3, Блэкджек A total=19 bet=10 -> stand
+PASS offline dealer: bank B grew by -sum(player.net) of round 3 (bank=20 expected=20)
+PASS GET after offline round matches the last WS state (status 200)
+
+All dealer checks passed.
 ```
 
 ### Рестарт сервера и сохранение состояния
@@ -502,19 +735,21 @@ GET /rooms/:id/blackjack -> 200, snapshot matches last WS state: true
 
 ```bash
 curl -s "$BASE/rooms/$ROOM/blackjack" -H "authorization: Bearer $A" |
-  node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const g=JSON.parse(s).game;console.log("round",g.round,"phase",g.phase,"scoreboard",JSON.stringify(g.scoreboard))})'
+  node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const g=JSON.parse(s).game;console.log("round",g.round,"phase",g.phase,"dealerPlayer",JSON.stringify(g.dealerPlayer),"scoreboard",JSON.stringify(g.scoreboard))})'
 ```
 
-Ответ должен сохранить `round`, `phase` и `scoreboard` — состояние и счёт переживают рестарт
-сервера, потому что лежат в Redis. `GET` не меняет состояние и не продлевает TTL. Если
-остановить сервер в фазе `player_turns`, то после переподключения WebSocket отключённый игрок
-в свой ход будет авто-стоять (см. `docs/blackjack.md`). Рестарт Redis или истечение TTL
-(24 часа) удаляет состояние: следующая загрузка вернёт свежий `lobby` с `round: 0`.
+Ответ должен сохранить `round`, `phase`, `scoreboard` и выбранного `dealerPlayer` с его банком.
+Полные `dealerScores` в `GameView` не отдаются (клиент видит только `dealerPlayer.score`) — их
+можно посмотреть в Redis командой из шага 4. Состояние и счета переживают рестарт сервера,
+потому что лежат в Redis. `GET` не меняет состояние и не продлевает TTL. Если остановить
+сервер в фазе `player_turns`, то после переподключения WebSocket отключённый игрок в свой ход
+будет авто-стоять (см. `docs/blackjack.md`). Рестарт Redis или истечение TTL (24 часа) удаляет
+состояние: следующая загрузка вернёт свежий `lobby` с `round: 0` и `dealerPlayer: null`.
 
 После проверки удалите временные файлы с токенами и `roomId`:
 
 ```bash
-rm -f /tmp/cg-bj-* /tmp/cg-blackjack-check.mjs
+rm -f /tmp/cg-bj-* /tmp/cg-blackjack-dealer-check.mjs
 ```
 
 ## 8. i18n и переключение языка
@@ -549,8 +784,8 @@ cd ../mobile && npm run typecheck && npm run lint
 
 `npm run db:generate` в конце проверки server должен ответить «No schema changes» — значит,
 схема и миграции в `server/drizzle/` согласованы. Команды выше проверяют и комнаты, и
-блекджек: у server есть unit-тесты движка, прав, invite-кодов, Redis-store и сериализации,
-web/mobile собираются с новыми экранами.
+блекджек: у server есть unit-тесты движка, прав, invite-кодов, Redis-store, gateway и
+сериализации, включая выбор дилера и банк; web/mobile собираются с новыми экранами.
 
 Браузерные клики, визуальная проверка и переключение языка в реальном браузере/эмуляторе
 автоматизацией не покрыты — проверяются вручную против запущенного dev-сервера. Экраны
@@ -566,10 +801,15 @@ web/mobile собираются с новыми экранами.
 - нет клиентских автотестов UI и браузерного/эмуляторного e2e;
 - блекджек рассчитан на один инстанс сервера: presence и per-room lock хранятся в памяти,
   несколько инстансов не поддерживаются; mobile вне scope — стол есть только в web;
-- у блекджека нет баланса, депозитов и денежных операций — только scoreboard; нет split,
-  insurance и surrender; состояние и scoreboard живут в Redis не дольше TTL 24 ч, рестарт
-  Redis или истечение TTL начинает игру заново с `lobby` (рестарт сервера состояние сохраняет);
-- нет grace-периода на переподключение: отключение в свой ход сразу авто-стоит игрока;
+- у блекджека нет баланса, депозитов и денежных операций — только scoreboard играющих и
+  отдельный банк дилера (тоже счёт, а не деньги); нет split, insurance и surrender; состояние,
+  scoreboard и банки дилеров живут в Redis не дольше TTL 24 ч, рестарт Redis или истечение TTL
+  начинает игру заново с `lobby` (рестарт сервера состояние сохраняет);
+- дилер — только участник комнаты, выбирает его владелец между раундами; дилер не ставит и не
+  играет, его рука ведётся сервером (стоит на 17), дилер может быть офлайн; банк ведётся
+  per-user (`-sum(net)`), scoreboard играющих его не включает; смена дилера в `settled`
+  возвращает просмотр в `lobby`;
+- нет grace-периода на переподключение: отключение играющего в свой ход сразу авто-стоит его;
 - дурак и Texas Hold'em: игрового стола нет — доступны только комнаты;
 - нет передачи владения комнатой и выхода владельца: владелец может только удалить комнату;
 - состав комнаты обновляется не realtime: после leave/kick сокеты отозваны, но остальные
@@ -602,11 +842,15 @@ npm run infra:down
 | `GET /rooms/:id/blackjack` отвечает `409 ERR_BLACKJACK_NOT_BLACKJACK` | комната существует, но её `game` — не `blackjack`; стол есть только у комнат blackjack |
 | `GET /rooms/:id/blackjack` или `/health` отвечают `503` | Redis недоступен; проверьте `npm run infra:ps` и `npm run infra:logs`; WebSocket в этом случае закрывается кодом `1011` |
 | WebSocket блекджека закрывается с кодом `4401` | не прошла авторизация (невалидный/просроченный токен, чужая комната, игра не blackjack или не отправлен `auth` за 10 с) либо доступ отозван после leave/kick/delete; причина — в кадре `error` (`ERR_UNAUTHORIZED`, `ERR_ROOM_NOT_FOUND`, `ERR_BLACKJACK_NOT_BLACKJACK`) |
-| WebSocket присылает `ERR_BLACKJACK_NOT_YOUR_TURN` / `ERR_BLACKJACK_WRONG_PHASE` | действие отправлено не в свой ход или не в `player_turns`; ход показывает `currentTurnUserId` в `GameView` |
-| WebSocket присылает `ERR_BLACKJACK_TABLE_FULL` | в комнате больше 12 подключённых игроков; начните раунд с меньшим составом |
-| WebSocket присылает `ERR_BLACKJACK_DECK_EXHAUSTED` | защитный редкий сценарий: резерв колоды исчерпан (до 26 карт при полном столе из 12 игроков). Раунд остаётся в `player_turns`, `start_round` недоступен; восстановление — только истечение TTL (24 ч) или рестарт Redis (сброс в `lobby`). Рестарт сервера state сохраняет и не помогает |
+| WebSocket присылает `ERR_BLACKJACK_NOT_YOUR_TURN` / `ERR_BLACKJACK_WRONG_PHASE` | действие отправлено не в свой ход или не в `player_turns`; `set_dealer`/`start_round` — во время раунда; ход показывает `currentTurnUserId` в `GameView` |
+| WebSocket присылает `ERR_BLACKJACK_DEALER_REQUIRED` | владелец ещё не выбрал дилера или выбранный дилер вышел/исключён из комнаты; выберите дилера заново кадром `set_dealer` |
+| WebSocket присылает `ERR_BLACKJACK_DEALER_FORBIDDEN` | `set_dealer` отправил не владелец комнаты — выбирать дилера может только он |
+| WebSocket присылает `ERR_BLACKJACK_INVALID_DEALER` | `set_dealer` с `userId` пользователя, которого нет среди участников комнаты |
+| WebSocket присылает `ERR_BLACKJACK_NO_PLAYERS` | нет подключённых не-дилеров: дилер не играет, поэтому помимо него нужен хотя бы один подключённый участник |
+| WebSocket присылает `ERR_BLACKJACK_TABLE_FULL` | в комнате больше 12 подключённых не-дилеров (дилер в лимит не входит); начните раунд с меньшим составом |
+| WebSocket присылает `ERR_BLACKJACK_DECK_EXHAUSTED` | защитный редкий сценарий: резерв колоды исчерпан (до 26 карт при полном столе из 12 играющих). Раунд остаётся в `player_turns`, `start_round` недоступен; восстановление — только истечение TTL (24 ч) или рестарт Redis (сброс в `lobby`). Рестарт сервера state сохраняет и не помогает |
 | WebSocket присылает `ERR_BLACKJACK_DOUBLE_NOT_ALLOWED` | `double` доступен только на первых двух картах, не на блэкджеке и только в статусе `playing` |
-| после паузы блекджек начался заново с `lobby` | истёк TTL состояния (24 ч) или перезапускался Redis без персистентности — scoreboard потерян; это ожидаемо |
+| после паузы блекджек начался заново с `lobby` | истёк TTL состояния (24 ч) или перезапускался Redis без персистентности — scoreboard и банки дилеров потеряны; это ожидаемо |
 | `npm test` падает с `test at dist` / `MODULE_NOT_FOUND` | запущен Node 24; проект требует Node 26 (`node --version`) |
 | API отвечает `401 ERR_INVALID_RECOVERY_CODE` | код неверный или не существует; регистр, дефисы и пробелы не важны, `O`→`0`, `I`/`L`→`1` |
 | API отвечает `400 ERR_VALIDATION` | имя пустое или длиннее 32 символов; код пустой или длиннее 64 символов |

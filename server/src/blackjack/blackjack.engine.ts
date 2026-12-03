@@ -4,6 +4,9 @@ import {
   type BlackjackAction,
   type Card,
   DEALER_STANDS_ON,
+  type DealerPlayer,
+  type DealerPlayerView,
+  type DealerScoreEntry,
   type ErrorCode,
   type GameRules,
   type GameState,
@@ -39,12 +42,19 @@ export interface RoundPlayerInput {
   readonly name: string;
 }
 
-/** Room-level fields the engine needs to build a full `GameState`. */
+/**
+ * Room-level fields the engine needs to build a full `GameState`. The service owns the dealer
+ * selection and its validation; the engine only keeps the selected dealer out of `players`.
+ */
 export interface DealRoundContext {
   readonly roomId: string;
   readonly round: number;
   readonly scoreboard: readonly ScoreboardEntry[];
   readonly rules: GameRules;
+  /** Selected dealer-player of the room, `null` when no dealer is selected. */
+  readonly dealerPlayer: DealerPlayer | null;
+  /** Per-user dealer banks copied into the new state unchanged; the engine never credits them. */
+  readonly dealerScores: readonly DealerScoreEntry[];
 }
 
 /** Per-player outcome of a settled round; the service applies these to the scoreboard. */
@@ -156,10 +166,25 @@ export function isBlackjack(cards: readonly Card[]): boolean {
 }
 
 /**
+ * Returns the dealer bank of `userId`, or `0` when the user has no bank yet. The engine never
+ * changes dealer scores: after settlement the service adds `-sum(player.net)` of the round.
+ */
+export function dealerScoreOf(
+  dealerScores: readonly DealerScoreEntry[] | undefined,
+  userId: string,
+): number {
+  const entry = dealerScores?.find((candidate) => candidate.userId === userId);
+  return entry?.score ?? 0;
+}
+
+/**
  * Deals a new round: two cards to every player and two to the dealer, the second dealer card
- * being the hole card. The state keeps the full dealer hand and the remaining deck.
+ * being the hole card. The state keeps the full dealer hand, the remaining deck, the selected
+ * dealer-player and the dealer banks.
  *
- * Players are dealt one card each per pass, then the dealer gets two cards. If every player
+ * Players are dealt one card each per pass, then the dealer gets two cards. A player whose id
+ * equals the selected dealer id is never dealt to: the dealer does not play, so the service may
+ * pass the full connected member list and the engine filters the dealer out. If every player
  * has a natural blackjack, the dealer plays and the round settles immediately.
  */
 export function dealRound(
@@ -167,13 +192,18 @@ export function dealRound(
   randomInt: RandomInt,
   context: DealRoundContext,
 ): GameState {
-  if (players.length === 0) {
+  const dealerPlayer = context.dealerPlayer;
+  const roundPlayers = dealerPlayer
+    ? players.filter((player) => player.userId !== dealerPlayer.userId)
+    : players;
+
+  if (roundPlayers.length === 0) {
     throw new BlackjackEngineError(
       'ERR_BLACKJACK_NO_PLAYERS',
       'At least one connected player is required to start a round',
     );
   }
-  if (players.length > MAX_ROUND_PLAYERS) {
+  if (roundPlayers.length > MAX_ROUND_PLAYERS) {
     throw new BlackjackEngineError(
       'ERR_BLACKJACK_TABLE_FULL',
       `A table supports at most ${MAX_ROUND_PLAYERS} players`,
@@ -181,7 +211,7 @@ export function dealRound(
   }
 
   let deck = shuffleDeck(createDeck(), randomInt);
-  const hands: Card[][] = players.map(() => []);
+  const hands: Card[][] = roundPlayers.map(() => []);
 
   for (let pass = 0; pass < 2; pass += 1) {
     for (const hand of hands) {
@@ -198,7 +228,7 @@ export function dealRound(
     dealerCards.push(drawn.card);
   }
 
-  const dealtPlayers: PlayerState[] = players.map((player, index) => {
+  const dealtPlayers: PlayerState[] = roundPlayers.map((player, index) => {
     const cards = hands[index] ?? [];
     return {
       userId: player.userId,
@@ -219,6 +249,8 @@ export function dealRound(
     phase: 'player_turns',
     deck,
     players: dealtPlayers,
+    dealerPlayer,
+    dealerScores: [...context.dealerScores],
     dealer: { cards: dealerCards, total: handTotal(dealerCards) },
     currentTurnUserId: currentTurnUserId ?? null,
     scoreboard: [...context.scoreboard],
@@ -354,18 +386,24 @@ export function finishRound(state: GameState): FinishRoundResult {
 
 /**
  * Builds the public view. The deck is never included, and while the round is in progress the
- * dealer's hole card is omitted together with its contribution to `total`.
+ * dealer's hole card is omitted together with its contribution to `total`. The selected
+ * dealer-player is shown with their bank in every phase, and their scoreboard entry is hidden
+ * because the playing scoreboard never includes the dealer.
  */
 export function toView(state: GameState): GameView {
+  const dealerPlayer = toDealerPlayerView(state);
+  const scoreboard = visibleScoreboard(state);
+
   if (state.phase === 'lobby') {
     return {
       roomId: state.roomId,
       round: state.round,
       phase: state.phase,
       players: [],
+      dealerPlayer,
       dealer: { cards: [], total: 0, hidden: false },
       currentTurnUserId: null,
-      scoreboard: [...state.scoreboard],
+      scoreboard,
       rules: state.rules,
     };
   }
@@ -377,13 +415,14 @@ export function toView(state: GameState): GameView {
       round: state.round,
       phase: state.phase,
       players: [...state.players],
+      dealerPlayer,
       dealer: {
         cards: visibleDealerCards,
         total: handTotal(visibleDealerCards),
         hidden: true,
       },
       currentTurnUserId: state.currentTurnUserId,
-      scoreboard: [...state.scoreboard],
+      scoreboard,
       rules: state.rules,
     };
   }
@@ -393,15 +432,36 @@ export function toView(state: GameState): GameView {
     round: state.round,
     phase: state.phase,
     players: [...state.players],
+    dealerPlayer,
     dealer: {
       cards: [...state.dealer.cards],
       total: handTotal(state.dealer.cards),
       hidden: false,
     },
     currentTurnUserId: null,
-    scoreboard: [...state.scoreboard],
+    scoreboard,
     rules: state.rules,
   };
+}
+
+function toDealerPlayerView(state: GameState): DealerPlayerView | null {
+  const dealer = state.dealerPlayer;
+  if (!dealer) {
+    return null;
+  }
+  return {
+    userId: dealer.userId,
+    name: dealer.name,
+    score: dealerScoreOf(state.dealerScores, dealer.userId),
+  };
+}
+
+function visibleScoreboard(state: GameState): readonly ScoreboardEntry[] {
+  const dealerUserId = state.dealerPlayer?.userId;
+  if (dealerUserId === undefined) {
+    return [...state.scoreboard];
+  }
+  return state.scoreboard.filter((entry) => entry.userId !== dealerUserId);
 }
 
 function getCard(cards: readonly Card[], index: number): Card {

@@ -65,6 +65,17 @@ export interface ScoreboardEntry {
   readonly score: number;
 }
 
+/**
+ * Selected dealer-player together with that user's dealer bank. The selected user does not
+ * bet or act: the server plays the dealer hand even while that user is offline.
+ */
+export interface DealerPlayerView {
+  readonly userId: string;
+  readonly name: string;
+  /** Cumulative dealer bank; `0` for a user who has never dealt a settled round. */
+  readonly score: number;
+}
+
 /** Static MVP rules; the server enforces them and clients render them. */
 export interface GameRules {
   readonly bet: number;
@@ -85,7 +96,10 @@ export interface GameView {
   /** `0` in a fresh lobby and incremented when a round starts. */
   readonly round: number;
   readonly phase: Phase;
+  /** Playing participants only, in turn order; the selected dealer-player is never here. */
   players: PlayerState[];
+  /** Selected dealer-player and that user's bank; `null` when no dealer is selected. */
+  readonly dealerPlayer: DealerPlayerView | null;
   readonly dealer: DealerState;
   /** User whose turn it is, or `null` in `lobby` and `settled`. */
   readonly currentTurnUserId: string | null;
@@ -108,6 +122,18 @@ export interface AuthClientEvent {
   };
 }
 
+/**
+ * Selects a room member as the dealer-player. Accepted from the room owner in `lobby` and
+ * `settled`; changing the dealer in `settled` drops the finished round back to `lobby`.
+ */
+export interface SetDealerClientEvent {
+  readonly event: 'set_dealer';
+  readonly data: {
+    /** User id of a room member; the target may be offline. */
+    readonly userId: string;
+  };
+}
+
 /** Starts a round in `lobby` or `settled`. */
 export interface StartRoundClientEvent {
   readonly event: 'start_round';
@@ -121,7 +147,11 @@ export interface ActionClientEvent {
 }
 
 /** Client-to-server frame: one JSON object per WebSocket text frame. */
-export type ClientEvent = AuthClientEvent | StartRoundClientEvent | ActionClientEvent;
+export type ClientEvent =
+  | AuthClientEvent
+  | SetDealerClientEvent
+  | StartRoundClientEvent
+  | ActionClientEvent;
 
 /** Successful authentication; followed immediately by a `state` frame. */
 export interface AuthOkServerEvent {
@@ -156,6 +186,9 @@ export const BLACKJACK_ERROR_CODES = [
   'ERR_BLACKJACK_NOT_YOUR_TURN',
   'ERR_BLACKJACK_INVALID_ACTION',
   'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED',
+  'ERR_BLACKJACK_DEALER_REQUIRED',
+  'ERR_BLACKJACK_DEALER_FORBIDDEN',
+  'ERR_BLACKJACK_INVALID_DEALER',
   'ERR_BLACKJACK_NO_PLAYERS',
   'ERR_BLACKJACK_TABLE_FULL',
   'ERR_BLACKJACK_DECK_EXHAUSTED',
@@ -268,6 +301,15 @@ function isDealerState(value: unknown): value is DealerState {
   );
 }
 
+function isDealerPlayerView(value: unknown): value is DealerPlayerView {
+  return (
+    isRecord(value) &&
+    typeof value.userId === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.score === 'number'
+  );
+}
+
 function isGameView(value: unknown): value is GameView {
   return (
     isRecord(value) &&
@@ -275,6 +317,7 @@ function isGameView(value: unknown): value is GameView {
     typeof value.round === 'number' &&
     isPhase(value.phase) &&
     Array.isArray(value.players) &&
+    (value.dealerPlayer === null || isDealerPlayerView(value.dealerPlayer)) &&
     isDealerState(value.dealer) &&
     (value.currentTurnUserId === null || typeof value.currentTurnUserId === 'string') &&
     Array.isArray(value.scoreboard) &&

@@ -7,3 +7,10 @@ export const blackjackAuthDataSchema = z.object({
 });
 
 export type BlackjackAuthData = z.infer<typeof blackjackAuthDataSchema>;
+
+/** `set_dealer` payload: the id of a room member to select as the dealer-player. */
+export const blackjackSetDealerDataSchema = z.object({
+  userId: z.uuid(),
+});
+
+export type BlackjackSetDealerData = z.infer<typeof blackjackSetDealerDataSchema>;

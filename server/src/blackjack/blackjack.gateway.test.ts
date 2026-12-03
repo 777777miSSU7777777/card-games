@@ -9,11 +9,13 @@ import { RoomEventsService } from '../rooms/room-events.service.js';
 import type { RoomsService } from '../rooms/rooms.service.js';
 import type { Room } from '../rooms/rooms.types.js';
 import { BLACKJACK_RULES, BlackjackEngineError } from './blackjack.engine.js';
+import { dealerForbidden } from './blackjack.errors.js';
 import { BlackjackGateway } from './blackjack.gateway.js';
 import type { BlackjackService } from './blackjack.service.js';
 import type { GameView, ServerEvent } from './blackjack.types.js';
 
 const ROOM_ID = '5d0f0a4e-0f6e-4a3c-9a3e-2f6b8c1d7e90';
+const DEALER_ID = 'e93c5b7a-2d41-4f60-8b1c-6a9d0e3f7c52';
 const USER: AuthUser = {
   id: '0b6a9f0e-8a1d-4c2b-9f7e-3d5c1a2b4c6d',
   name: 'Alice',
@@ -32,6 +34,7 @@ const LOBBY: GameView = {
   round: 0,
   phase: 'lobby',
   players: [],
+  dealerPlayer: null,
   dealer: { cards: [], total: 0, hidden: false },
   currentTurnUserId: null,
   scoreboard: [],
@@ -73,6 +76,7 @@ class FakeRoomsService {
 
 class FakeBlackjackService {
   actionError: unknown = null;
+  dealerUserId: string | null = null;
 
   async getState(): Promise<GameView> {
     return LOBBY;
@@ -80,6 +84,14 @@ class FakeBlackjackService {
 
   async setConnected(): Promise<null> {
     return null;
+  }
+
+  async setDealer(_user: AuthUser, _roomId: string, userId: string): Promise<GameView> {
+    this.dealerUserId = userId;
+    if (this.actionError !== null) {
+      throw this.actionError;
+    }
+    return { ...LOBBY, dealerPlayer: { userId, name: 'Dana', score: 0 } };
   }
 
   async act(): Promise<GameView> {
@@ -229,6 +241,60 @@ test('deck exhaustion is surfaced as a game error without a 1011 close', async (
   assert.equal(error.type, 'error');
   if (error.type === 'error') {
     assert.equal(error.data.code, 'ERR_BLACKJACK_DECK_EXHAUSTED');
+  }
+  assert.equal(socket.closed, null);
+  await gateway.handleDisconnect(socket as unknown as WebSocket);
+  gateway.onModuleDestroy();
+});
+
+test('set_dealer calls the service and broadcasts the updated dealer state', async () => {
+  const { gateway, blackjack } = makeGateway();
+  const socket = new FakeSocket();
+  await authenticate(gateway, socket);
+
+  socket.emit('message', JSON.stringify({ event: 'set_dealer', data: { userId: DEALER_ID } }));
+
+  const frame = await waitForFrame(
+    socket,
+    (candidate) => candidate.type === 'state' && candidate.data.dealerPlayer?.userId === DEALER_ID,
+    'dealer state',
+  );
+  assert.equal(frame.type, 'state');
+  assert.equal(blackjack.dealerUserId, DEALER_ID);
+  await gateway.handleDisconnect(socket as unknown as WebSocket);
+  gateway.onModuleDestroy();
+});
+
+test('set_dealer rejects a malformed payload without calling the service', async () => {
+  const { gateway, blackjack } = makeGateway();
+  const socket = new FakeSocket();
+  await authenticate(gateway, socket);
+
+  socket.emit('message', JSON.stringify({ event: 'set_dealer', data: { userId: 'not-a-uuid' } }));
+
+  const error = await waitForFrame(socket, (frame) => frame.type === 'error', 'dealer error');
+  assert.equal(error.type, 'error');
+  if (error.type === 'error') {
+    assert.equal(error.data.code, 'ERR_BLACKJACK_INVALID_ACTION');
+  }
+  assert.equal(blackjack.dealerUserId, null);
+  assert.equal(socket.closed, null);
+  await gateway.handleDisconnect(socket as unknown as WebSocket);
+  gateway.onModuleDestroy();
+});
+
+test('set_dealer surfaces dealer errors as recoverable error frames', async () => {
+  const { gateway, blackjack } = makeGateway();
+  const socket = new FakeSocket();
+  await authenticate(gateway, socket);
+  blackjack.actionError = dealerForbidden();
+
+  socket.emit('message', JSON.stringify({ event: 'set_dealer', data: { userId: DEALER_ID } }));
+
+  const error = await waitForFrame(socket, (frame) => frame.type === 'error', 'forbidden error');
+  assert.equal(error.type, 'error');
+  if (error.type === 'error') {
+    assert.equal(error.data.code, 'ERR_BLACKJACK_DEALER_FORBIDDEN');
   }
   assert.equal(socket.closed, null);
   await gateway.handleDisconnect(socket as unknown as WebSocket);

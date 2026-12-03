@@ -1,4 +1,10 @@
-import { ConflictException, HttpException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import type { ErrorCode } from './blackjack.types.js';
 
 /** Room exists but its game is not blackjack; HTTP 409 and WS auth failure. */
@@ -14,6 +20,30 @@ export function noConnectedPlayers(): ConflictException {
   return new ConflictException({
     code: 'ERR_BLACKJACK_NO_PLAYERS',
     message: 'At least one connected player is required to start a round',
+  });
+}
+
+/** A round was requested while no dealer is selected or the selected dealer is not a member. */
+export function dealerRequired(): ConflictException {
+  return new ConflictException({
+    code: 'ERR_BLACKJACK_DEALER_REQUIRED',
+    message: 'A dealer must be selected before starting a round',
+  });
+}
+
+/** The dealer selection was requested by a user who is not the room owner. */
+export function dealerForbidden(): ForbiddenException {
+  return new ForbiddenException({
+    code: 'ERR_BLACKJACK_DEALER_FORBIDDEN',
+    message: 'Only the room owner can select the dealer',
+  });
+}
+
+/** The dealer selection points to a user who is not a member of the room. */
+export function invalidDealer(): BadRequestException {
+  return new BadRequestException({
+    code: 'ERR_BLACKJACK_INVALID_DEALER',
+    message: 'The selected dealer is not a member of the room',
   });
 }
 

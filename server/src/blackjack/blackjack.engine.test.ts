@@ -6,6 +6,8 @@ import {
   BlackjackEngineError,
   cardValue,
   createDeck,
+  type DealRoundContext,
+  dealerScoreOf,
   dealRound,
   finishRound,
   handTotal,
@@ -20,6 +22,7 @@ import {
   type BlackjackAction,
   type Card,
   DEALER_STANDS_ON,
+  type DealerPlayer,
   type ErrorCode,
   type GameState,
   MAX_ROUND_PLAYERS,
@@ -36,6 +39,7 @@ const PLAYERS: readonly RoundPlayerInput[] = [
   { userId: 'user-2', name: 'Bob' },
   { userId: 'user-3', name: 'Carol' },
 ];
+const DEALER: DealerPlayer = { userId: 'dealer-1', name: 'Dana' };
 
 function seededRandomInt(seed: number): RandomInt {
   let state = seed >>> 0;
@@ -80,6 +84,8 @@ function makeState(overrides: Partial<GameState> = {}): GameState {
     phase: 'player_turns',
     deck: [],
     players: [],
+    dealerPlayer: null,
+    dealerScores: [],
     dealer: { cards: [], total: 0 },
     currentTurnUserId: null,
     scoreboard: [],
@@ -101,8 +107,16 @@ function expectEngineError(code: ErrorCode, action: () => unknown): void {
   );
 }
 
-function dealContext(round = 1) {
-  return { roomId: ROOM_ID, round, scoreboard: [], rules: BLACKJACK_RULES };
+function dealContext(round = 1, overrides: Partial<DealRoundContext> = {}): DealRoundContext {
+  return {
+    roomId: ROOM_ID,
+    round,
+    scoreboard: [],
+    rules: BLACKJACK_RULES,
+    dealerPlayer: null,
+    dealerScores: [],
+    ...overrides,
+  };
 }
 
 test('createDeck builds one canonical 52-card deck', () => {
@@ -146,6 +160,19 @@ test('isBlackjack requires exactly two cards totaling 21', () => {
   assert.equal(isBlackjack([card('K'), card('Q')]), false);
 });
 
+test('dealerScoreOf returns the per-user dealer bank and defaults to zero', () => {
+  const dealerScores = [
+    { userId: DEALER.userId, score: -15 },
+    { userId: 'dealer-2', score: 4 },
+  ];
+
+  assert.equal(dealerScoreOf(dealerScores, DEALER.userId), -15);
+  assert.equal(dealerScoreOf(dealerScores, 'dealer-2'), 4);
+  assert.equal(dealerScoreOf(dealerScores, 'unknown'), 0);
+  assert.equal(dealerScoreOf([], 'unknown'), 0);
+  assert.equal(dealerScoreOf(undefined, 'unknown'), 0);
+});
+
 test('shuffleDeck is deterministic for a seed and does not mutate its input', () => {
   const deck = createDeck();
   const original = [...deck];
@@ -165,6 +192,8 @@ test('dealRound deals two cards to every player and two to the dealer', () => {
 
   assert.equal(state.roomId, ROOM_ID);
   assert.equal(state.round, 1);
+  assert.equal(state.dealerPlayer, null);
+  assert.deepEqual(state.dealerScores, []);
   assert.deepEqual(
     state.players.map((player) => player.userId),
     PLAYERS.map((player) => player.userId),
@@ -233,6 +262,32 @@ test('dealRound accepts 12 players with a reserve and rejects 13 with a table-fu
   );
 });
 
+test('dealRound keeps the selected dealer out of players and copies the dealer scores', () => {
+  const dealerScores = [{ userId: DEALER.userId, score: -15 }];
+  const state = dealRound(
+    [...PLAYERS, DEALER],
+    seededRandomInt(7),
+    dealContext(3, { dealerPlayer: DEALER, dealerScores }),
+  );
+
+  assert.equal(state.round, 3);
+  assert.deepEqual(state.dealerPlayer, DEALER);
+  assert.deepEqual(state.dealerScores, dealerScores);
+  assert.notEqual(state.dealerScores, dealerScores);
+  assert.deepEqual(
+    state.players.map((player) => player.userId),
+    PLAYERS.map((player) => player.userId),
+  );
+  assert.ok(state.players.every((player) => player.userId !== DEALER.userId));
+  assert.equal(state.dealer.cards.length >= 2, true);
+});
+
+test('dealRound rejects a list that consists only of the selected dealer', () => {
+  expectEngineError('ERR_BLACKJACK_NO_PLAYERS', () =>
+    dealRound([DEALER], seededRandomInt(1), dealContext(1, { dealerPlayer: DEALER })),
+  );
+});
+
 test('a 12-player round can complete when every player stands', () => {
   const players = Array.from({ length: MAX_ROUND_PLAYERS }, (_, index) => ({
     userId: `stander-${index}`,
@@ -281,6 +336,7 @@ test('toView hides the dealer hole card during player turns and never exposes th
   const view = toView(state);
 
   assert.equal(view.phase, 'player_turns');
+  assert.equal(view.dealerPlayer, null);
   assert.deepEqual(view.dealer, { cards: [card('9', 'spades')], total: 9, hidden: true });
   assert.deepEqual(view.players, state.players);
   assert.equal(view.currentTurnUserId, 'user-1');
@@ -322,6 +378,75 @@ test('toView reveals the full dealer hand after settlement and empties lobby han
   assert.deepEqual(lobbyView.players, []);
   assert.deepEqual(lobbyView.dealer, { cards: [], total: 0, hidden: false });
   assert.equal(lobbyView.currentTurnUserId, null);
+});
+
+test('toView shows the selected dealer with the bank and filters the dealer from the scoreboard', () => {
+  const dealerScores = [{ userId: DEALER.userId, score: -15 }];
+  const scoreboard = [
+    { userId: 'user-1', name: 'Alice', score: 15 },
+    { userId: DEALER.userId, name: DEALER.name, score: -4 },
+  ];
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10', 'clubs'), card('7', 'diamonds')])],
+    dealerPlayer: DEALER,
+    dealerScores,
+    dealer: makeDealer([card('9', 'spades'), card('Q', 'hearts')]),
+    currentTurnUserId: 'user-1',
+    scoreboard,
+  });
+
+  const view = toView(state);
+
+  assert.deepEqual(view.dealerPlayer, {
+    userId: DEALER.userId,
+    name: DEALER.name,
+    score: -15,
+  });
+  assert.deepEqual(view.scoreboard, [{ userId: 'user-1', name: 'Alice', score: 15 }]);
+  assert.deepEqual(
+    view.players.map((player) => player.userId),
+    ['user-1'],
+  );
+  assert.equal(view.dealer.hidden, true);
+  assert.deepEqual(view.dealer.cards, [card('9', 'spades')]);
+});
+
+test('toView returns a null dealer without a selection and a zero bank without a score', () => {
+  const noDealer = toView(makeState({ dealerScores: [{ userId: DEALER.userId, score: 5 }] }));
+  assert.equal(noDealer.dealerPlayer, null);
+  assert.deepEqual(noDealer.scoreboard, []);
+
+  const dealerWithoutBank = toView(makeState({ dealerPlayer: DEALER, dealerScores: [] }));
+  assert.deepEqual(dealerWithoutBank.dealerPlayer, {
+    userId: DEALER.userId,
+    name: DEALER.name,
+    score: 0,
+  });
+});
+
+test('lobby view keeps the selected dealer and hides hands, players, and the dealer scoreboard entry', () => {
+  const state = makeState({
+    phase: 'lobby',
+    round: 0,
+    players: [makePlayer('user-1', [card('A'), card('K')])],
+    dealerPlayer: DEALER,
+    dealerScores: [{ userId: DEALER.userId, score: 3 }],
+    dealer: makeDealer([card('A'), card('K')]),
+    currentTurnUserId: 'user-1',
+    scoreboard: [
+      { userId: DEALER.userId, name: DEALER.name, score: 3 },
+      { userId: 'user-1', name: 'Alice', score: 9 },
+    ],
+  });
+
+  const view = toView(state);
+
+  assert.equal(view.phase, 'lobby');
+  assert.deepEqual(view.players, []);
+  assert.deepEqual(view.dealer, { cards: [], total: 0, hidden: false });
+  assert.equal(view.currentTurnUserId, null);
+  assert.deepEqual(view.dealerPlayer, { userId: DEALER.userId, name: DEALER.name, score: 3 });
+  assert.deepEqual(view.scoreboard, [{ userId: 'user-1', name: 'Alice', score: 9 }]);
 });
 
 test('hit draws a card, keeps the turn below 21, and does not mutate the source state', () => {
@@ -607,6 +732,29 @@ test('finishRound leaves scoreboard accumulation to the service and is idempoten
   const result = finishRound(state);
   assert.deepEqual(result.state.scoreboard, scoreboard);
   assert.deepEqual(finishRound(result.state), result);
+});
+
+test('actions and settlement preserve dealer scores because the bank belongs to the service', () => {
+  const dealerScores = [{ userId: DEALER.userId, score: 7 }];
+  const state = makeState({
+    players: [makePlayer('user-1', [card('10', 'clubs'), card('9', 'diamonds')])], // 19
+    dealerPlayer: DEALER,
+    dealerScores,
+    dealer: makeDealer([card('10', 'spades'), card('7', 'hearts')]), // 17
+    currentTurnUserId: 'user-1',
+  });
+
+  const settled = applyAction(state, 'user-1', 'stand');
+
+  assert.equal(settled.phase, 'settled');
+  assert.deepEqual(settled.dealerPlayer, DEALER);
+  assert.deepEqual(settled.dealerScores, dealerScores);
+  assert.equal(playerById(settled, 'user-1').outcome, 'win');
+  assert.deepEqual(toView(settled).dealerPlayer, {
+    userId: DEALER.userId,
+    name: DEALER.name,
+    score: 7,
+  });
 });
 
 test('finishRound rejects lobby states and rounds with active players', () => {

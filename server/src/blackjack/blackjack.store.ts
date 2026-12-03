@@ -7,6 +7,8 @@ import { errorMessageOf } from './blackjack.errors.js';
 import {
   type Card,
   type DealerHand,
+  type DealerPlayer,
+  type DealerScoreEntry,
   GAME_STATE_KEY_PREFIX,
   GAME_STATE_TTL_SECONDS,
   type GameRules,
@@ -45,7 +47,7 @@ export class RedisGameStore implements GameStore {
     }
 
     try {
-      const parsed: unknown = JSON.parse(raw);
+      const parsed: unknown = normalizeLegacyState(JSON.parse(raw));
       if (!isGameState(parsed) || parsed.roomId !== roomId) {
         this.logger.warn('Ignoring malformed blackjack game state', 'RedisGameStore');
         return null;
@@ -74,6 +76,25 @@ export function gameStateKey(roomId: string): string {
   return `${GAME_STATE_KEY_PREFIX}${roomId}`;
 }
 
+/**
+ * Snapshots written before the player-dealer feature have no `dealerPlayer`/`dealerScores`.
+ * Such a snapshot stays readable: it is normalized to "no dealer selected" and an empty bank
+ * list, and the next write persists both fields. Anything else invalid stays rejected.
+ */
+function normalizeLegacyState(value: unknown): unknown {
+  if (!isRecord(value)) {
+    return value;
+  }
+  const normalized: Record<string, unknown> = { ...value };
+  if (!('dealerPlayer' in normalized)) {
+    normalized.dealerPlayer = null;
+  }
+  if (!('dealerScores' in normalized)) {
+    normalized.dealerScores = [];
+  }
+  return normalized;
+}
+
 const PHASES: readonly Phase[] = ['lobby', 'player_turns', 'settled'];
 const PLAYER_STATUSES: readonly PlayerStatus[] = ['playing', 'stood', 'bust', 'blackjack'];
 const OUTCOMES: readonly HandOutcome[] = ['win', 'lose', 'push', 'blackjack'];
@@ -95,6 +116,9 @@ function isGameState(value: unknown): value is GameState {
     isCardArray(value.deck) &&
     Array.isArray(value.players) &&
     value.players.every(isPlayerState) &&
+    isDealerPlayer(value.dealerPlayer) &&
+    Array.isArray(value.dealerScores) &&
+    value.dealerScores.every(isDealerScoreEntry) &&
     isDealerHand(value.dealer) &&
     (value.currentTurnUserId === null || typeof value.currentTurnUserId === 'string') &&
     Array.isArray(value.scoreboard) &&
@@ -159,6 +183,17 @@ function isPlayerState(value: unknown): boolean {
 
 function isOutcome(value: unknown): value is HandOutcome {
   return typeof value === 'string' && OUTCOMES.includes(value as HandOutcome);
+}
+
+function isDealerPlayer(value: unknown): value is DealerPlayer | null {
+  if (value === null) {
+    return true;
+  }
+  return isRecord(value) && typeof value.userId === 'string' && typeof value.name === 'string';
+}
+
+function isDealerScoreEntry(value: unknown): value is DealerScoreEntry {
+  return isRecord(value) && typeof value.userId === 'string' && isInteger(value.score);
 }
 
 function isDealerHand(value: unknown): value is DealerHand {

@@ -135,12 +135,36 @@ function makeState(overrides: Partial<GameState> = {}): GameState {
   };
 }
 
-function makeRoom(roomId: string, game: Room['game'], members: readonly AuthUser[]): Room {
+function withDealer(
+  state: GameState,
+  dealer: AuthUser,
+  score = 0,
+  overrides: Partial<GameState> = {},
+): GameState {
+  return {
+    ...state,
+    dealerPlayer: { userId: dealer.id, name: dealer.name },
+    dealerScores: [{ userId: dealer.id, score }],
+    ...overrides,
+  };
+}
+
+function makeLobby(roomId: string, dealer: AuthUser | null = null): GameState {
+  const lobby = createLobbyState(roomId);
+  return dealer ? withDealer(lobby, dealer) : lobby;
+}
+
+function makeRoom(
+  roomId: string,
+  game: Room['game'],
+  members: readonly AuthUser[],
+  viewerRole: Room['role'] = 'owner',
+): Room {
   return {
     id: roomId,
     game,
     inviteCode: null,
-    role: 'owner',
+    role: viewerRole,
     createdAt: '2026-01-01T00:00:00.000Z',
     members: members.map((member, index) => ({
       user: { id: member.id, name: member.name },
@@ -171,8 +195,9 @@ function scoreboardState(entries: readonly ScoreboardEntry[]): readonly Scoreboa
   return [...entries];
 }
 
-test('startRound uses connected room members in room order and seeds scoreboard entries', async () => {
+test('startRound uses connected non-dealer room members in room order and seeds scoreboard entries', async () => {
   const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, dave));
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob, carol, dave])]);
   const service = makeService(store, rooms);
 
@@ -181,6 +206,7 @@ test('startRound uses connected room members in room order and seeds scoreboard 
   assert.equal(view.roomId, ROOM_ID);
   assert.equal(view.round, 1);
   assert.equal(view.phase, 'player_turns');
+  assert.deepEqual(view.dealerPlayer, { userId: dave.id, name: 'Dave', score: 0 });
   assert.deepEqual(
     view.players.map((player) => player.userId),
     [alice.id, carol.id],
@@ -203,19 +229,27 @@ test('startRound uses connected room members in room order and seeds scoreboard 
   assert.equal(store.loadCount, 1);
   assert.equal(store.saveCount, 1);
   assert.equal(store.states.get(ROOM_ID)?.phase, 'player_turns');
+  assert.deepEqual(store.states.get(ROOM_ID)?.dealerPlayer, {
+    userId: dave.id,
+    name: 'Dave',
+  });
 });
 
-test('startRound preserves the scoreboard, increments round, and starts from settled', async () => {
+test('startRound preserves the scoreboard and dealer bank, increments round, and starts from settled', async () => {
   const store = new FakeStore();
   const scoreboard = [{ userId: alice.id, name: 'Alice', score: 15 }];
   store.states.set(
     ROOM_ID,
-    makeState({
-      round: 1,
-      phase: 'settled',
-      currentTurnUserId: null,
-      scoreboard: scoreboardState(scoreboard),
-    }),
+    withDealer(
+      makeState({
+        round: 1,
+        phase: 'settled',
+        currentTurnUserId: null,
+        scoreboard: scoreboardState(scoreboard),
+      }),
+      bob,
+      -15,
+    ),
   );
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms);
@@ -225,11 +259,13 @@ test('startRound preserves the scoreboard, increments round, and starts from set
   assert.equal(view.round, 2);
   assert.equal(view.phase, 'player_turns');
   assert.deepEqual(
+    view.players.map((player) => player.userId),
+    [alice.id],
+  );
+  assert.deepEqual(view.dealerPlayer, { userId: bob.id, name: 'Bob', score: -15 });
+  assert.deepEqual(
     view.scoreboard.map((entry) => [entry.userId, entry.score]),
-    [
-      [alice.id, 15],
-      [bob.id, 0],
-    ],
+    [[alice.id, 15]],
   );
 });
 
@@ -247,6 +283,7 @@ test('startRound rejects a round in progress', async () => {
 
 test('startRound rejects an empty presence snapshot', async () => {
   const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, bob));
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms);
 
@@ -257,13 +294,13 @@ test('startRound rejects an empty presence snapshot', async () => {
   assert.equal(store.saveCount, 0);
 });
 
-test('all-blackjack deal settles immediately and credits the scoreboard', async () => {
+test('all-blackjack deal settles immediately, credits the scoreboard and the dealer bank', async () => {
   const store = new FakeStore();
-  const roomId = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
-  const rooms = new FakeRoomsService([makeRoom(roomId, 'blackjack', [alice])]);
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, bob));
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms, seededRandomInt(15));
 
-  const view = await service.startRound(alice, roomId, [alice.id]);
+  const view = await service.startRound(alice, ROOM_ID, [alice.id]);
 
   assert.equal(view.phase, 'settled');
   assert.equal(view.players.length, 1);
@@ -272,7 +309,9 @@ test('all-blackjack deal settles immediately and credits the scoreboard', async 
   assert.equal(player.outcome, 'blackjack');
   assert.equal(player.net, 15);
   assert.deepEqual(view.scoreboard, [{ userId: alice.id, name: 'Alice', score: 15 }]);
-  assert.equal(store.states.get(roomId)?.phase, 'settled');
+  assert.deepEqual(view.dealerPlayer, { userId: bob.id, name: 'Bob', score: -15 });
+  assert.deepEqual(store.states.get(ROOM_ID)?.dealerScores, [{ userId: bob.id, score: -15 }]);
+  assert.equal(store.states.get(ROOM_ID)?.phase, 'settled');
 });
 
 test('getState returns a transient lobby without writing when Redis has no key', async () => {
@@ -285,6 +324,7 @@ test('getState returns a transient lobby without writing when Redis has no key',
   assert.equal(view.phase, 'lobby');
   assert.equal(view.round, 0);
   assert.deepEqual(view.players, []);
+  assert.equal(view.dealerPlayer, null);
   assert.deepEqual(view.dealer, { cards: [], total: 0, hidden: false });
   assert.equal(store.saveCount, 0);
 });
@@ -370,23 +410,27 @@ test('act rejects a player who is not on turn', async () => {
   assert.equal(store.saveCount, 0);
 });
 
-test('act double raises the stake, auto-stands, and settles the scoreboard', async () => {
+test('act double raises the stake, auto-stands, and settles the scoreboard and dealer bank', async () => {
   const store = new FakeStore();
   store.states.set(
     ROOM_ID,
-    makeState({
-      players: [
-        makePlayer(alice, [card('5', 'clubs'), card('5', 'diamonds')]),
-        makePlayer(bob, [card('10', 'clubs'), card('8', 'diamonds')]),
-      ],
-      dealer: makeDealer([card('10'), card('7')]),
-      deck: [card('10', 'hearts')],
-      currentTurnUserId: alice.id,
-      scoreboard: [
-        { userId: alice.id, name: 'Alice', score: 0 },
-        { userId: bob.id, name: 'Bob', score: 0 },
-      ],
-    }),
+    withDealer(
+      makeState({
+        players: [
+          makePlayer(alice, [card('5', 'clubs'), card('5', 'diamonds')]),
+          makePlayer(bob, [card('10', 'clubs'), card('8', 'diamonds')]),
+        ],
+        dealer: makeDealer([card('10'), card('7')]),
+        deck: [card('10', 'hearts')],
+        currentTurnUserId: alice.id,
+        scoreboard: [
+          { userId: alice.id, name: 'Alice', score: 0 },
+          { userId: bob.id, name: 'Bob', score: 0 },
+        ],
+      }),
+      carol,
+      0,
+    ),
   );
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms);
@@ -405,24 +449,30 @@ test('act double raises the stake, auto-stands, and settles the scoreboard', asy
       [bob.id, 10],
     ],
   );
+  assert.deepEqual(settled.dealerPlayer, { userId: carol.id, name: 'Carol', score: -30 });
+  assert.deepEqual(store.states.get(ROOM_ID)?.dealerScores, [{ userId: carol.id, score: -30 }]);
 });
 
-test('the last stand settles and accumulates net into the scoreboard', async () => {
+test('the last stand settles, accumulates net into the scoreboard, and credits the dealer bank', async () => {
   const store = new FakeStore();
   store.states.set(
     ROOM_ID,
-    makeState({
-      players: [
-        makePlayer(alice, [card('10'), card('8')], { status: 'stood' }), // 18
-        makePlayer(bob, [card('10'), card('7')], { status: 'playing' }), // 17
-      ],
-      dealer: makeDealer([card('10'), card('8')]), // 18
-      currentTurnUserId: bob.id,
-      scoreboard: [
-        { userId: alice.id, name: 'Alice', score: 5 },
-        { userId: bob.id, name: 'Bob', score: 0 },
-      ],
-    }),
+    withDealer(
+      makeState({
+        players: [
+          makePlayer(alice, [card('10'), card('8')], { status: 'stood' }), // 18
+          makePlayer(bob, [card('10'), card('7')], { status: 'playing' }), // 17
+        ],
+        dealer: makeDealer([card('10'), card('8')]), // 18
+        currentTurnUserId: bob.id,
+        scoreboard: [
+          { userId: alice.id, name: 'Alice', score: 5 },
+          { userId: bob.id, name: 'Bob', score: 0 },
+        ],
+      }),
+      carol,
+      5,
+    ),
   );
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms);
@@ -437,6 +487,7 @@ test('the last stand settles and accumulates net into the scoreboard', async () 
       [bob.id, -10],
     ],
   );
+  assert.deepEqual(view.dealerPlayer, { userId: carol.id, name: 'Carol', score: 15 });
   assert.deepEqual(
     store.states.get(ROOM_ID)?.scoreboard.map((entry) => entry.score),
     [5, -10],
@@ -447,14 +498,18 @@ test('setConnected auto-stands the current disconnected player and advances', as
   const store = new FakeStore();
   store.states.set(
     ROOM_ID,
-    makeState({
-      players: [
-        makePlayer(alice, [card('10'), card('8')]),
-        makePlayer(bob, [card('10'), card('7')]),
-      ],
-      dealer: makeDealer([card('10'), card('8')]),
-      currentTurnUserId: alice.id,
-    }),
+    withDealer(
+      makeState({
+        players: [
+          makePlayer(alice, [card('10'), card('8')]),
+          makePlayer(bob, [card('10'), card('7')]),
+        ],
+        dealer: makeDealer([card('10'), card('8')]),
+        currentTurnUserId: alice.id,
+      }),
+      carol,
+      0,
+    ),
   );
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms);
@@ -469,6 +524,7 @@ test('setConnected auto-stands the current disconnected player and advances', as
   assert.ok(settled);
   assert.equal(settled.phase, 'settled');
   assert.equal(playerById(settled, bob.id).outcome, 'lose');
+  assert.deepEqual(settled.dealerPlayer, { userId: carol.id, name: 'Carol', score: 10 });
 });
 
 test('setConnected ignores non-current players and connect notifications', async () => {
@@ -494,6 +550,7 @@ test('setConnected ignores non-current players and connect notifications', async
 
 test('state persists across service instances through the store', async () => {
   const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, bob));
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const first = makeService(store, rooms);
   const started = await first.startRound(alice, ROOM_ID, [alice.id, bob.id]);
@@ -503,6 +560,7 @@ test('state persists across service instances through the store', async () => {
 
   assert.deepEqual(restored, started);
   assert.equal(store.states.get(ROOM_ID)?.round, started.round);
+  assert.deepEqual(restored.dealerPlayer, { userId: bob.id, name: 'Bob', score: 0 });
 });
 
 test('act on a missing state is rejected as a wrong phase', async () => {
@@ -520,6 +578,7 @@ test('act on a missing state is rejected as a wrong phase', async () => {
 
 test('Redis failures surface as 503 without crashing the service', async () => {
   const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, bob));
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
   const service = makeService(store, rooms);
 
@@ -537,25 +596,275 @@ test('Redis failures surface as 503 without crashing the service', async () => {
   );
 });
 
-test('startRound rejects a table with 13 connected players', async () => {
-  const manyUsers: AuthUser[] = Array.from({ length: 13 }, (_, index) => ({
+test('startRound rejects a table with 13 connected non-dealer players', async () => {
+  const manyUsers: AuthUser[] = Array.from({ length: 14 }, (_, index) => ({
     id: `user-${index}`,
     name: `Player ${index}`,
     createdAt: '2026-01-01T00:00:00.000Z',
   }));
+  const dealer = manyUsers[0] as AuthUser;
   const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, dealer));
   const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', manyUsers)]);
   const service = makeService(store, rooms);
 
   await assert.rejects(
     () =>
       service.startRound(
-        manyUsers[0] as AuthUser,
+        manyUsers[1] as AuthUser,
         ROOM_ID,
-        manyUsers.map((user) => user.id),
+        manyUsers.slice(1).map((user) => user.id),
       ),
     (error: unknown) =>
       error instanceof BlackjackEngineError && error.code === 'ERR_BLACKJACK_TABLE_FULL',
   );
   assert.equal(store.saveCount, 0);
+});
+
+test('setDealer creates and saves a lobby, selects an offline member, and initializes the bank', async () => {
+  const store = new FakeStore();
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  const view = await service.setDealer(alice, ROOM_ID, bob.id);
+
+  assert.equal(view.phase, 'lobby');
+  assert.deepEqual(view.dealerPlayer, { userId: bob.id, name: 'Bob', score: 0 });
+  assert.equal(store.saveCount, 1);
+  const saved = store.states.get(ROOM_ID);
+  assert.ok(saved);
+  assert.equal(saved.round, 0);
+  assert.deepEqual(saved.dealerPlayer, { userId: bob.id, name: 'Bob' });
+  assert.deepEqual(saved.dealerScores, [{ userId: bob.id, score: 0 }]);
+
+  const restored = await makeService(store, rooms).getState(alice, ROOM_ID);
+  assert.deepEqual(restored.dealerPlayer, { userId: bob.id, name: 'Bob', score: 0 });
+});
+
+test('setDealer rejects a non-owner', async () => {
+  const store = new FakeStore();
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob], 'invited')]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.setDealer(alice, ROOM_ID, bob.id),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_DEALER_FORBIDDEN',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('setDealer is rejected during player turns', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, makeState());
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.setDealer(alice, ROOM_ID, bob.id),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_WRONG_PHASE',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('setDealer rejects a target who is not a room member', async () => {
+  const store = new FakeStore();
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.setDealer(alice, ROOM_ID, dave.id),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_INVALID_DEALER',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('setDealer keeps the settled view when the same dealer is re-selected', async () => {
+  const store = new FakeStore();
+  store.states.set(
+    ROOM_ID,
+    withDealer(
+      makeState({
+        round: 3,
+        phase: 'settled',
+        currentTurnUserId: null,
+        players: [
+          makePlayer(alice, [card('10'), card('8')], {
+            status: 'stood',
+            outcome: 'push',
+            net: 0,
+          }),
+        ],
+        dealer: makeDealer([card('10'), card('8')]),
+        scoreboard: [{ userId: alice.id, name: 'Alice', score: 10 }],
+      }),
+      bob,
+      -10,
+    ),
+  );
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  const view = await service.setDealer(alice, ROOM_ID, bob.id);
+
+  assert.equal(view.phase, 'settled');
+  assert.equal(view.round, 3);
+  assert.deepEqual(
+    view.players.map((player) => player.userId),
+    [alice.id],
+  );
+  assert.deepEqual(view.dealer.cards, [card('10'), card('8')]);
+  assert.deepEqual(view.scoreboard, [{ userId: alice.id, name: 'Alice', score: 10 }]);
+  assert.deepEqual(view.dealerPlayer, { userId: bob.id, name: 'Bob', score: -10 });
+});
+
+test('setDealer switching the dealer in settled resets the round view to lobby', async () => {
+  const store = new FakeStore();
+  store.states.set(
+    ROOM_ID,
+    withDealer(
+      makeState({
+        round: 4,
+        phase: 'settled',
+        currentTurnUserId: null,
+        deck: [card('4')],
+        players: [
+          makePlayer(alice, [card('10'), card('8')], {
+            status: 'stood',
+            outcome: 'win',
+            net: 10,
+          }),
+        ],
+        dealer: makeDealer([card('10', 'spades'), card('6', 'hearts')]),
+        scoreboard: [{ userId: alice.id, name: 'Alice', score: 10 }],
+      }),
+      bob,
+      -10,
+    ),
+  );
+  const current = store.states.get(ROOM_ID);
+  assert.ok(current);
+  store.states.set(ROOM_ID, {
+    ...current,
+    dealerScores: [
+      { userId: bob.id, score: -10 },
+      { userId: dave.id, score: 5 },
+    ],
+  });
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob, carol, dave])]);
+  const service = makeService(store, rooms);
+
+  const view = await service.setDealer(alice, ROOM_ID, carol.id);
+
+  assert.equal(view.phase, 'lobby');
+  assert.equal(view.round, 4);
+  assert.deepEqual(view.players, []);
+  assert.deepEqual(view.dealer, { cards: [], total: 0, hidden: false });
+  assert.equal(view.currentTurnUserId, null);
+  assert.deepEqual(view.scoreboard, [{ userId: alice.id, name: 'Alice', score: 10 }]);
+  assert.deepEqual(view.dealerPlayer, { userId: carol.id, name: 'Carol', score: 0 });
+  const saved = store.states.get(ROOM_ID);
+  assert.ok(saved);
+  assert.deepEqual(saved.dealerScores, [
+    { userId: bob.id, score: -10 },
+    { userId: dave.id, score: 5 },
+    { userId: carol.id, score: 0 },
+  ]);
+  assert.deepEqual(saved.deck, []);
+});
+
+test('startRound requires a selected dealer', async () => {
+  const store = new FakeStore();
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.startRound(alice, ROOM_ID, [alice.id, bob.id]),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_DEALER_REQUIRED',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('startRound requires the selected dealer to remain a room member', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, dave));
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.startRound(alice, ROOM_ID, [alice.id, bob.id]),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_DEALER_REQUIRED',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('dealer bank accumulates per user and survives dealer changes', async () => {
+  const store = new FakeStore();
+  const lobby = makeLobby(ROOM_ID, bob);
+  store.states.set(ROOM_ID, { ...lobby, dealerScores: [] });
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob, carol])]);
+  const service = makeService(store, rooms, seededRandomInt(21));
+
+  let view = await service.startRound(alice, ROOM_ID, [alice.id]);
+  let guard = 0;
+  while (view.phase === 'player_turns') {
+    guard += 1;
+    assert.ok(guard <= 8);
+    view = await service.act(alice, ROOM_ID, 'stand');
+  }
+  assert.equal(view.phase, 'settled');
+  const firstNet = view.players.reduce((sum, player) => sum + player.net, 0);
+  assert.deepEqual(view.dealerPlayer, {
+    userId: bob.id,
+    name: 'Bob',
+    score: -firstNet,
+  });
+  assert.deepEqual(store.states.get(ROOM_ID)?.dealerScores, [{ userId: bob.id, score: -firstNet }]);
+
+  const afterSwitch = await service.setDealer(alice, ROOM_ID, carol.id);
+  assert.equal(afterSwitch.phase, 'lobby');
+  assert.deepEqual(afterSwitch.dealerPlayer, { userId: carol.id, name: 'Carol', score: 0 });
+  assert.deepEqual(store.states.get(ROOM_ID)?.dealerScores, [
+    { userId: bob.id, score: -firstNet },
+    { userId: carol.id, score: 0 },
+  ]);
+
+  view = await service.startRound(alice, ROOM_ID, [alice.id]);
+  guard = 0;
+  while (view.phase === 'player_turns') {
+    guard += 1;
+    assert.ok(guard <= 8);
+    view = await service.act(alice, ROOM_ID, 'stand');
+  }
+  const secondNet = view.players.reduce((sum, player) => sum + player.net, 0);
+  assert.deepEqual(store.states.get(ROOM_ID)?.dealerScores, [
+    { userId: bob.id, score: -firstNet },
+    { userId: carol.id, score: -secondNet },
+  ]);
+});
+
+test('settlement credits the bank of a dealer who has already left the room', async () => {
+  const store = new FakeStore();
+  store.states.set(
+    ROOM_ID,
+    withDealer(
+      makeState({
+        players: [
+          makePlayer(alice, [card('10'), card('8')], { status: 'stood' }), // 18
+          makePlayer(bob, [card('10'), card('7')], { status: 'playing' }), // 17
+        ],
+        dealer: makeDealer([card('10'), card('8')]), // 18
+        currentTurnUserId: bob.id,
+      }),
+      dave,
+      5,
+    ),
+  );
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  const view = await service.act(bob, ROOM_ID, 'stand');
+
+  assert.equal(view.phase, 'settled');
+  // Alice pushes, Bob loses 10: the bank of the departed dealer grows by 10.
+  assert.deepEqual(view.dealerPlayer, { userId: dave.id, name: 'Dave', score: 15 });
 });

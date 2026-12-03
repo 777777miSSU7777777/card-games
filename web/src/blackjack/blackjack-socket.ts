@@ -39,7 +39,9 @@ const AUTH_FAILED_CLOSE_CODE = 4401;
  * failures (`4401`) are terminal, because retrying with the same token would loop forever.
  *
  * The session token is read from `getSessionToken()` for each attempt and only lives in the
- * `auth` frame; it is never stored in Redux or written to the console.
+ * `auth` frame; it is never stored in Redux or written to the console. Client frames are built
+ * by the UI and sent through `send()`, so the socket keeps no game state of its own: neither
+ * the session token nor the selected dealer-player is duplicated here.
  */
 export class BlackjackSocket {
   private socket: WebSocket | null = null;

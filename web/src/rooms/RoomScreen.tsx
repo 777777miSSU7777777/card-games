@@ -162,7 +162,9 @@ export function RoomScreen() {
           </Badge>
         </Group>
 
-        {room.game === 'blackjack' ? <BlackjackTable roomId={room.id} /> : null}
+        {room.game === 'blackjack' ? (
+          <BlackjackTable roomId={room.id} members={room.members} isOwner={isOwner} />
+        ) : null}
 
         {isOwner && inviteCode !== null ? (
           <Stack gap="xs">

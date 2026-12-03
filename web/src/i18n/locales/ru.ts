@@ -102,6 +102,14 @@ export const ru = {
   'blackjack.phase.playerTurns': 'Игроки ходят',
   'blackjack.phase.settled': 'Раунд завершён',
   'blackjack.dealer.title': 'Дилер',
+  'blackjack.dealer.selectLabel': 'Дилер',
+  'blackjack.dealer.notSelected': 'Дилер не выбран',
+  'blackjack.dealer.hint': 'Выберите дилера из участников комнаты, чтобы начать раунд.',
+  'blackjack.dealer.missing': 'Выбранный дилер больше не в комнате.',
+  'blackjack.dealer.missingOwnerHint':
+    'Выбранный дилер больше не в комнате. Выберите другого, чтобы начать раунд.',
+  'blackjack.dealer.bank': 'Банк дилера: {{bank}}',
+  'blackjack.dealer.currentUser': 'Вы дилер',
   'blackjack.dealer.empty': 'Карты ещё не разданы.',
   'blackjack.dealer.visibleTotal': 'Сумма открытых карт: {{total}}',
   'blackjack.total': 'Сумма: {{total}}',
@@ -161,9 +169,14 @@ export const ru = {
   'errors.blackjack.notYourTurn': 'Сейчас не ваш ход.',
   'errors.blackjack.invalidAction': 'Некорректное действие. Попробуйте ещё раз.',
   'errors.blackjack.doubleNotAllowed': 'Удвоение сейчас недоступно.',
+  'errors.blackjack.dealerRequired':
+    'Дилер не выбран или больше не участвует в комнате. Выберите дилера.',
+  'errors.blackjack.dealerForbidden': 'Выбрать дилера может только создатель комнаты.',
+  'errors.blackjack.invalidDealer': 'Этого пользователя нет среди участников комнаты.',
   'errors.blackjack.noPlayers': 'В комнате нет подключённых игроков.',
   'errors.blackjack.tableFull': 'За столом уже максимум 12 игроков.',
-  'errors.blackjack.deckExhausted': 'В колоде закончились карты. Начните новый раунд.',
+  'errors.blackjack.deckExhausted':
+    'В колоде закончились карты. Раунд нельзя продолжить; стол восстановится после истечения срока хранения состояния или сброса хранилища.',
   'errors.blackjack.unknownEvent': 'Сервер не распознал действие. Попробуйте ещё раз.',
 } as const;
 

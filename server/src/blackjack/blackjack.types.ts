@@ -29,8 +29,10 @@ export const BET = 10;
 export const DEALER_STANDS_ON = 17;
 
 /**
- * 12 players use 26 of the 52 cards at the deal, leaving a 26-card reserve for hits and
- * dealer draws. A larger table is rejected before any card is dealt.
+ * 12 playing participants use 26 of the 52 cards at the deal, leaving a 26-card reserve for
+ * hits and dealer draws. The selected dealer-player does not play and is not counted, so a
+ * room may hold one dealer plus up to twelve players. A larger table is rejected before any
+ * card is dealt.
  */
 export const MAX_ROUND_PLAYERS = 12;
 
@@ -90,6 +92,36 @@ export interface ScoreboardEntry {
   readonly score: number;
 }
 
+/**
+ * Room member selected by the room owner to deal the next rounds. The selected user does not
+ * bet or act: the server plays the dealer hand to `DEALER_STANDS_ON` like a house dealer, even
+ * while that user is offline. Only a room member can be selected; the selection becomes invalid
+ * as soon as the user leaves or is kicked from the room.
+ */
+export interface DealerPlayer {
+  readonly userId: string;
+  readonly name: string;
+}
+
+/**
+ * Dealer bank of one user, keyed by user id. It starts at 0 when the user is selected as a
+ * dealer for the first time, is kept per dealer across rounds and dealer changes, and grows by
+ * `-sum(player.net)` of every settled round dealt by that user. It is not a scoreboard entry:
+ * the playing scoreboard never includes the current dealer.
+ */
+export interface DealerScoreEntry {
+  readonly userId: string;
+  readonly score: number;
+}
+
+/** Public view of the selected dealer-player together with that user's dealer bank. */
+export interface DealerPlayerView {
+  readonly userId: string;
+  readonly name: string;
+  /** Cumulative dealer bank; `0` for a user who has never dealt a settled round. */
+  readonly score: number;
+}
+
 /** Static MVP rules; clients render them and the server enforces them. */
 export interface GameRules {
   readonly bet: number;
@@ -110,10 +142,19 @@ export interface GameView {
   /** `0` in a fresh lobby and incremented when a round starts. */
   readonly round: number;
   readonly phase: Phase;
+  /** Only non-dealer players of the current round, in turn order; empty in `lobby`. */
   readonly players: readonly PlayerState[];
+  /**
+   * Selected dealer-player and that user's dealer bank, or `null` when no dealer is selected.
+   * The field is always present in the wire view; the dealer is not listed in `players` or
+   * `scoreboard`.
+   */
+  readonly dealerPlayer: DealerPlayerView | null;
+  /** Server-driven dealer hand of the selected dealer-player. */
   readonly dealer: DealerState;
   /** User whose turn it is, or `null` in `lobby` and `settled`. */
   readonly currentTurnUserId: string | null;
+  /** Scores of playing users only; the current dealer is filtered out of the view. */
   readonly scoreboard: readonly ScoreboardEntry[];
   readonly rules: GameRules;
 }
@@ -134,7 +175,17 @@ export interface GameState {
   readonly phase: Phase;
   /** Remaining deck; `deck[0]` is the next card and the deck is never exposed to clients. */
   readonly deck: readonly Card[];
+  /** Only non-dealer players of the current round; the selected dealer is never here. */
   readonly players: readonly PlayerState[];
+  /**
+   * Selected dealer-player, or `null` when the owner has not chosen one. The selection may
+   * reference a user who has already left the room: such a selection is kept but makes
+   * `start_round` fail with `ERR_BLACKJACK_DEALER_REQUIRED` until another dealer is chosen.
+   */
+  readonly dealerPlayer: DealerPlayer | null;
+  /** Per-user dealer banks; `[]` when no dealer has ever been selected for the room. */
+  readonly dealerScores: readonly DealerScoreEntry[];
+  /** Server-only hand of the selected dealer-player, including the hole card. */
   readonly dealer: DealerHand;
   readonly currentTurnUserId: string | null;
   readonly scoreboard: readonly ScoreboardEntry[];
@@ -162,6 +213,18 @@ export interface StartRoundClientEvent {
   readonly data: EmptyPayload;
 }
 
+/**
+ * Selects a room member as the dealer-player. Accepted from the room owner in `lobby` and
+ * `settled`; changing the dealer in `settled` drops the finished round's view back to `lobby`.
+ */
+export interface SetDealerClientEvent {
+  readonly event: 'set_dealer';
+  readonly data: {
+    /** User id of a room member; the target may be offline. */
+    readonly userId: string;
+  };
+}
+
 /** A player action; the payload is always empty. */
 export interface ActionClientEvent {
   readonly event: BlackjackAction;
@@ -169,7 +232,11 @@ export interface ActionClientEvent {
 }
 
 /** Client-to-server frame: one JSON object per WebSocket text frame. */
-export type ClientEvent = AuthClientEvent | StartRoundClientEvent | ActionClientEvent;
+export type ClientEvent =
+  | AuthClientEvent
+  | SetDealerClientEvent
+  | StartRoundClientEvent
+  | ActionClientEvent;
 
 /** Successful authentication; followed immediately by a `state` frame. */
 export interface AuthOkServerEvent {
@@ -204,6 +271,9 @@ export type ErrorCode =
   | 'ERR_BLACKJACK_NOT_YOUR_TURN'
   | 'ERR_BLACKJACK_INVALID_ACTION'
   | 'ERR_BLACKJACK_DOUBLE_NOT_ALLOWED'
+  | 'ERR_BLACKJACK_DEALER_REQUIRED'
+  | 'ERR_BLACKJACK_DEALER_FORBIDDEN'
+  | 'ERR_BLACKJACK_INVALID_DEALER'
   | 'ERR_BLACKJACK_NO_PLAYERS'
   | 'ERR_BLACKJACK_TABLE_FULL'
   | 'ERR_BLACKJACK_DECK_EXHAUSTED'

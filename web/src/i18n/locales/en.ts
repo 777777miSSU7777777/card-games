@@ -104,6 +104,14 @@ export const en: Record<MessageKey, string> = {
   'blackjack.phase.playerTurns': 'Player turns',
   'blackjack.phase.settled': 'Round settled',
   'blackjack.dealer.title': 'Dealer',
+  'blackjack.dealer.selectLabel': 'Dealer',
+  'blackjack.dealer.notSelected': 'No dealer selected',
+  'blackjack.dealer.hint': 'Choose a dealer from the room members to start a round.',
+  'blackjack.dealer.missing': 'The selected dealer is no longer in the room.',
+  'blackjack.dealer.missingOwnerHint':
+    'The selected dealer is no longer in the room. Choose another one to start a round.',
+  'blackjack.dealer.bank': 'Dealer bank: {{bank}}',
+  'blackjack.dealer.currentUser': 'You are the dealer',
   'blackjack.dealer.empty': 'The cards have not been dealt yet.',
   'blackjack.dealer.visibleTotal': 'Visible cards total: {{total}}',
   'blackjack.total': 'Total: {{total}}',
@@ -163,8 +171,13 @@ export const en: Record<MessageKey, string> = {
   'errors.blackjack.notYourTurn': 'It is not your turn.',
   'errors.blackjack.invalidAction': 'Invalid action. Try again.',
   'errors.blackjack.doubleNotAllowed': 'Doubling is not available now.',
+  'errors.blackjack.dealerRequired':
+    'No dealer is selected or the selected dealer is no longer in the room. Choose a dealer.',
+  'errors.blackjack.dealerForbidden': 'Only the room owner can choose the dealer.',
+  'errors.blackjack.invalidDealer': 'This user is not a member of the room.',
   'errors.blackjack.noPlayers': 'There are no connected players in the room.',
   'errors.blackjack.tableFull': 'The table already has the maximum of 12 players.',
-  'errors.blackjack.deckExhausted': 'The deck has run out of cards. Start a new round.',
+  'errors.blackjack.deckExhausted':
+    'The deck has run out of cards. The round cannot continue; the table recovers after the state expires or the store is reset.',
   'errors.blackjack.unknownEvent': 'The server did not recognize the action. Try again.',
 };

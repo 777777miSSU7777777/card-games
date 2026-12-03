@@ -2,10 +2,12 @@ import {
   Alert,
   Badge,
   Button,
+  type ComboboxItem,
   Divider,
   Group,
   Loader,
   Paper,
+  Select,
   SimpleGrid,
   Stack,
   Text,
@@ -16,6 +18,7 @@ import type {
   BlackjackAction,
   Card,
   ClientEvent,
+  DealerPlayerView,
   DealerState,
   HandOutcome,
   Phase,
@@ -23,6 +26,7 @@ import type {
   PlayerStatus,
   Suit,
 } from '../api/blackjack-api.js';
+import type { RoomMember } from '../api/rooms-api.js';
 import { type MessageKey, translateError } from '../i18n/i18n.js';
 import { useTranslation } from '../i18n/use-translation.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
@@ -111,6 +115,10 @@ const CARD_STYLE = {
 
 interface BlackjackTableProps {
   readonly roomId: string;
+  /** Members of the room; the owner may select any of them as the dealer, even offline. */
+  readonly members: readonly RoomMember[];
+  /** Whether the current user owns the room and may change the dealer. */
+  readonly isOwner: boolean;
 }
 
 /**
@@ -120,7 +128,7 @@ interface BlackjackTableProps {
  * `blackjack` slice and disconnects on unmount (leaving the room or going back). It renders the
  * authoritative `GameView` and sends player intents only; all rules stay on the server.
  */
-export function BlackjackTable({ roomId }: BlackjackTableProps) {
+export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps) {
   const dispatch = useAppDispatch();
   const { locale, t } = useTranslation();
   const game = useAppSelector((state) => state.blackjack.game);
@@ -167,10 +175,15 @@ export function BlackjackTable({ roomId }: BlackjackTableProps) {
   };
 
   const phase = game?.phase ?? 'lobby';
-  const currentPlayer = game?.players.find((player) => player.userId === currentUser?.id) ?? null;
   const connectionOpen = connection === 'open';
-  const canStartRound =
-    connectionOpen && game !== null && (game.phase === 'lobby' || game.phase === 'settled');
+  const dealerPlayer = game?.dealerPlayer ?? null;
+  const isDealerPlayer = dealerPlayer !== null && dealerPlayer.userId === currentUser?.id;
+  const dealerIsMember =
+    dealerPlayer === null || members.some((member) => member.user.id === dealerPlayer.userId);
+  const betweenRounds = game !== null && (game.phase === 'lobby' || game.phase === 'settled');
+  const currentPlayer = game?.players.find((player) => player.userId === currentUser?.id) ?? null;
+  const canSelectDealer = connectionOpen && betweenRounds;
+  const canStartRound = connectionOpen && betweenRounds && dealerPlayer !== null && dealerIsMember;
   const isMyTurn =
     connectionOpen &&
     game !== null &&
@@ -183,8 +196,21 @@ export function BlackjackTable({ roomId }: BlackjackTableProps) {
   const isSpectator =
     game !== null &&
     game.phase === 'player_turns' &&
+    !isDealerPlayer &&
     (currentUser === null || !game.players.some((player) => player.userId === currentUser.id));
   const dealerHasCards = game !== null && (game.dealer.cards.length > 0 || game.dealer.hidden);
+  // The server already excludes the current dealer from the scoreboard; filtering keeps the
+  // table honest if a snapshot arrives while the dealer field and the scoreboard disagree.
+  const playingScoreboard =
+    game === null ? [] : game.scoreboard.filter((entry) => entry.userId !== dealerPlayer?.userId);
+
+  const selectDealer = (userId: string | null): void => {
+    if (userId === null || userId === dealerPlayer?.userId) {
+      return;
+    }
+
+    send({ event: 'set_dealer', data: { userId } });
+  };
 
   return (
     <Paper component="section" aria-label={t('blackjack.title')} withBorder radius="md" p="md">
@@ -250,7 +276,17 @@ export function BlackjackTable({ roomId }: BlackjackTableProps) {
           </Stack>
         ) : (
           <>
-            <DealerSection dealer={game.dealer} hasCards={dealerHasCards} />
+            <DealerSection
+              dealer={game.dealer}
+              hasCards={dealerHasCards}
+              dealerPlayer={dealerPlayer}
+              members={members}
+              isOwner={isOwner}
+              isCurrentUserDealer={isDealerPlayer}
+              dealerIsMember={dealerIsMember}
+              canSelectDealer={canSelectDealer}
+              onSelectDealer={selectDealer}
+            />
 
             <Divider />
 
@@ -283,38 +319,43 @@ export function BlackjackTable({ roomId }: BlackjackTableProps) {
               >
                 {t('blackjack.action.startRound')}
               </Button>
-              <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
-                {t('blackjack.action.hit')}
-              </Button>
-              <Button
-                variant="light"
-                color="gray"
-                onClick={() => sendAction('stand')}
-                disabled={!isMyTurn}
-              >
-                {t('blackjack.action.stand')}
-              </Button>
-              <Button
-                variant="light"
-                color="yellow"
-                onClick={() => sendAction('double')}
-                disabled={!canDouble}
-              >
-                {t('blackjack.action.double')}
-              </Button>
+              {/* The dealer does not bet or act; every member, the dealer included, may start a round. */}
+              {isDealerPlayer ? null : (
+                <>
+                  <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
+                    {t('blackjack.action.hit')}
+                  </Button>
+                  <Button
+                    variant="light"
+                    color="gray"
+                    onClick={() => sendAction('stand')}
+                    disabled={!isMyTurn}
+                  >
+                    {t('blackjack.action.stand')}
+                  </Button>
+                  <Button
+                    variant="light"
+                    color="yellow"
+                    onClick={() => sendAction('double')}
+                    disabled={!canDouble}
+                  >
+                    {t('blackjack.action.double')}
+                  </Button>
+                </>
+              )}
             </Group>
 
             <Divider />
 
             <Stack component="section" aria-label={t('blackjack.scoreboard.title')} gap="xs">
               <Title order={3}>{t('blackjack.scoreboard.title')}</Title>
-              {game.scoreboard.length === 0 ? (
+              {playingScoreboard.length === 0 ? (
                 <Text size="sm" c="dimmed">
                   {t('blackjack.scoreboard.empty')}
                 </Text>
               ) : (
                 <Stack gap={6}>
-                  {game.scoreboard.map((entry) => (
+                  {playingScoreboard.map((entry) => (
                     <Group key={entry.userId} justify="space-between" gap="sm" wrap="wrap">
                       <Group gap="xs" wrap="wrap">
                         <Text size="sm" fw={entry.userId === currentUser?.id ? 600 : 400}>
@@ -348,10 +389,39 @@ export function BlackjackTable({ roomId }: BlackjackTableProps) {
 interface DealerSectionProps {
   readonly dealer: DealerState;
   readonly hasCards: boolean;
+  readonly dealerPlayer: DealerPlayerView | null;
+  readonly members: readonly RoomMember[];
+  readonly isOwner: boolean;
+  readonly isCurrentUserDealer: boolean;
+  readonly dealerIsMember: boolean;
+  readonly canSelectDealer: boolean;
+  readonly onSelectDealer: (userId: string | null) => void;
 }
 
-function DealerSection({ dealer, hasCards }: DealerSectionProps) {
+function DealerSection({
+  dealer,
+  hasCards,
+  dealerPlayer,
+  members,
+  isOwner,
+  isCurrentUserDealer,
+  dealerIsMember,
+  canSelectDealer,
+  onSelectDealer,
+}: DealerSectionProps) {
   const { t } = useTranslation();
+  const dealerOptions: ComboboxItem[] = members.map((member) => ({
+    value: member.user.id,
+    label: member.user.name,
+  }));
+
+  if (
+    dealerPlayer !== null &&
+    !dealerOptions.some((option) => option.value === dealerPlayer.userId)
+  ) {
+    // The selected dealer may have left the room: keep the name visible, but it cannot be reselected.
+    dealerOptions.unshift({ value: dealerPlayer.userId, label: dealerPlayer.name, disabled: true });
+  }
 
   return (
     <Paper
@@ -361,7 +431,7 @@ function DealerSection({ dealer, hasCards }: DealerSectionProps) {
       radius="md"
       p="md"
     >
-      <Stack gap="xs">
+      <Stack gap="sm">
         <Group justify="space-between" gap="sm" wrap="wrap">
           <Title order={3}>{t('blackjack.dealer.title')}</Title>
           {hasCards ? (
@@ -372,6 +442,54 @@ function DealerSection({ dealer, hasCards }: DealerSectionProps) {
             </Text>
           ) : null}
         </Group>
+
+        {isOwner ? (
+          <Select
+            label={t('blackjack.dealer.selectLabel')}
+            placeholder={t('blackjack.dealer.notSelected')}
+            data={dealerOptions}
+            value={dealerPlayer?.userId ?? null}
+            onChange={onSelectDealer}
+            disabled={!canSelectDealer}
+            allowDeselect={false}
+            maw={320}
+          />
+        ) : (
+          <Text
+            size="sm"
+            fw={dealerPlayer === null ? undefined : 600}
+            c={dealerPlayer === null ? 'dimmed' : undefined}
+          >
+            {dealerPlayer === null ? t('blackjack.dealer.notSelected') : dealerPlayer.name}
+          </Text>
+        )}
+
+        {dealerPlayer !== null ? (
+          <Group gap="sm" wrap="wrap">
+            <Text
+              size="sm"
+              fw={600}
+              c={dealerPlayer.score > 0 ? 'green.7' : dealerPlayer.score < 0 ? 'red.7' : undefined}
+            >
+              {t('blackjack.dealer.bank', { bank: formatSigned(dealerPlayer.score) })}
+            </Text>
+            {isCurrentUserDealer ? (
+              <Badge color="blue" variant="light">
+                {t('blackjack.dealer.currentUser')}
+              </Badge>
+            ) : null}
+          </Group>
+        ) : isOwner ? (
+          <Text size="sm" c="dimmed">
+            {t('blackjack.dealer.hint')}
+          </Text>
+        ) : null}
+
+        {dealerPlayer !== null && !dealerIsMember ? (
+          <Text size="sm" c="red.7">
+            {isOwner ? t('blackjack.dealer.missingOwnerHint') : t('blackjack.dealer.missing')}
+          </Text>
+        ) : null}
 
         {hasCards ? (
           <CardRow

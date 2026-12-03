@@ -16,7 +16,11 @@ import { type RoomEvent, RoomEventsService } from '../rooms/room-events.service.
 import { RoomsService } from '../rooms/rooms.service.js';
 import { BlackjackEngineError } from './blackjack.engine.js';
 import { errorCodeOf, errorMessageOf, notBlackjackRoom } from './blackjack.errors.js';
-import { type BlackjackAuthData, blackjackAuthDataSchema } from './blackjack.schemas.js';
+import {
+  type BlackjackAuthData,
+  blackjackAuthDataSchema,
+  blackjackSetDealerDataSchema,
+} from './blackjack.schemas.js';
 import { BlackjackService } from './blackjack.service.js';
 import {
   AUTH_FAILED_CLOSE_CODE,
@@ -272,13 +276,34 @@ export class BlackjackGateway
       return;
     }
 
-    if (event !== 'start_round' && event !== 'hit' && event !== 'stand' && event !== 'double') {
+    if (
+      event !== 'set_dealer' &&
+      event !== 'start_round' &&
+      event !== 'hit' &&
+      event !== 'stand' &&
+      event !== 'double'
+    ) {
       this.sendError(context, 'ERR_BLACKJACK_UNKNOWN_EVENT', 'Unknown event');
       return;
     }
 
     if (!isRecord(data)) {
       this.sendError(context, 'ERR_BLACKJACK_INVALID_ACTION', 'Event data must be an object');
+      return;
+    }
+
+    if (event === 'set_dealer') {
+      const parsed = blackjackSetDealerDataSchema.safeParse(data);
+      if (!parsed.success) {
+        this.sendError(context, 'ERR_BLACKJACK_INVALID_ACTION', 'Invalid set_dealer payload');
+        return;
+      }
+      try {
+        const view = await this.blackjackService.setDealer(user, roomId, parsed.data.userId);
+        this.broadcastState(roomId, view);
+      } catch (error) {
+        this.handleActionError(context, error);
+      }
       return;
     }
 
