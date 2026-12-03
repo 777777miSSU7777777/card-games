@@ -15,11 +15,11 @@ export function notBlackjackRoom(): ConflictException {
   });
 }
 
-/** A round was requested while no member is connected. */
+/** A round was requested while no connected member chose at least one hand. */
 export function noConnectedPlayers(): ConflictException {
   return new ConflictException({
     code: 'ERR_BLACKJACK_NO_PLAYERS',
-    message: 'At least one connected player is required to start a round',
+    message: 'At least one connected player with at least one hand is required to start a round',
   });
 }
 

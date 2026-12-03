@@ -14,6 +14,7 @@ import {
   type GameRules,
   type GameState,
   type HandOutcome,
+  type HandSelection,
   type HandState,
   MAX_HANDS_PER_PLAYER,
   type Phase,
@@ -81,10 +82,11 @@ export function gameStateKey(roomId: string): string {
 /**
  * Snapshots written before the player-dealer feature have no `dealerPlayer`/`dealerScores`,
  * snapshots written before readiness was added have no `readyUserIds`, snapshots written
- * before multi-hand support store one flat hand per player, and snapshots written before split
- * have `splitAllowed: false` and no table limits. All of them stay readable: players are
- * wrapped into `hands: [hand]`, the turn gets hand index 0, and old rules are replaced with
- * the current static rules. Anything else invalid stays rejected.
+ * before hand selection have no `handSelections`, snapshots written before multi-hand support
+ * store one flat hand per player, and snapshots written before split have `splitAllowed: false`
+ * and no table limits. All of them stay readable: players are
+ * wrapped into `hands: [hand]`, the turn gets hand index 0, old rules are replaced with the
+ * current static rules, and missing hand selections default to one hand. Anything else invalid stays rejected.
  */
 function normalizeLegacyState(value: unknown): unknown {
   if (!isRecord(value)) {
@@ -99,6 +101,9 @@ function normalizeLegacyState(value: unknown): unknown {
   }
   if (!('readyUserIds' in normalized)) {
     normalized.readyUserIds = [];
+  }
+  if (!('handSelections' in normalized)) {
+    normalized.handSelections = [];
   }
   if (Array.isArray(normalized.players)) {
     normalized.players = normalized.players.map(normalizeLegacyPlayer);
@@ -167,6 +172,8 @@ function isGameState(value: unknown): value is GameState {
     Array.isArray(value.scoreboard) &&
     value.scoreboard.every(isScoreboardEntry) &&
     isStringArray(value.readyUserIds) &&
+    Array.isArray(value.handSelections) &&
+    value.handSelections.every(isHandSelection) &&
     isGameRules(value.rules)
   );
 }
@@ -272,6 +279,16 @@ function isDealerPlayer(value: unknown): value is DealerPlayer | null {
     return true;
   }
   return isRecord(value) && typeof value.userId === 'string' && typeof value.name === 'string';
+}
+
+function isHandSelection(value: unknown): value is HandSelection {
+  return (
+    isRecord(value) &&
+    typeof value.userId === 'string' &&
+    isInteger(value.hands) &&
+    value.hands >= 0 &&
+    value.hands <= MAX_HANDS_PER_PLAYER
+  );
 }
 
 function isDealerScoreEntry(value: unknown): value is DealerScoreEntry {

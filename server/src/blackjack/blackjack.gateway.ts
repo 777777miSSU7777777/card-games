@@ -20,6 +20,7 @@ import {
   type BlackjackAuthData,
   blackjackAuthDataSchema,
   blackjackSetDealerDataSchema,
+  blackjackSetHandsDataSchema,
   blackjackSetReadyDataSchema,
 } from './blackjack.schemas.js';
 import { BlackjackService } from './blackjack.service.js';
@@ -280,6 +281,7 @@ export class BlackjackGateway
     if (
       event !== 'set_dealer' &&
       event !== 'set_ready' &&
+      event !== 'set_hands' &&
       event !== 'start_round' &&
       event !== 'hit' &&
       event !== 'stand' &&
@@ -320,6 +322,26 @@ export class BlackjackGateway
       }
       try {
         const view = await this.blackjackService.setReady(user, roomId, parsed.data.ready);
+        this.broadcastState(roomId, view);
+      } catch (error) {
+        this.handleActionError(context, error);
+      }
+      return;
+    }
+
+    if (event === 'set_hands') {
+      const parsed = blackjackSetHandsDataSchema.safeParse(data);
+      if (!parsed.success) {
+        this.sendError(context, 'ERR_BLACKJACK_INVALID_ACTION', 'Invalid set_hands payload');
+        return;
+      }
+      try {
+        const view = await this.blackjackService.setHands(
+          user,
+          roomId,
+          parsed.data.hands,
+          this.connectedUserIds(roomId),
+        );
         this.broadcastState(roomId, view);
       } catch (error) {
         this.handleActionError(context, error);

@@ -22,6 +22,7 @@ import type {
   DealerState,
   GameView,
   HandOutcome,
+  HandSelection,
   HandState,
   Phase,
   PlayerState,
@@ -246,6 +247,8 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
   const currentUserReady =
     currentUser !== null && (game?.readyUserIds.includes(currentUser.id) ?? false);
   const canSetReady = connectionOpen && betweenRounds && !isDealerPlayer;
+  const canSetHands = connectionOpen && betweenRounds && !isDealerPlayer;
+  const handSelections = game?.handSelections ?? [];
   const isMyTurn =
     connectionOpen &&
     game !== null &&
@@ -271,6 +274,14 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     (game.phase === 'player_turns' || game.phase === 'dealer_turn') &&
     !isDealerPlayer &&
     (currentUser === null || !game.players.some((player) => player.userId === currentUser.id));
+  const currentUserSelection =
+    currentUser === null
+      ? null
+      : (game?.handSelections.find((entry) => entry.userId === currentUser.id)?.hands ?? 1);
+  const isSittingOut =
+    (game?.phase === 'player_turns' || game?.phase === 'dealer_turn') &&
+    !isDealerPlayer &&
+    currentUserSelection === 0;
   const dealerHasCards = game !== null && (game.dealer.cards.length > 0 || game.dealer.hidden);
   // The server already excludes the current dealer from the scoreboard; filtering keeps the
   // table honest if a snapshot arrives while the dealer field and the scoreboard disagree.
@@ -287,6 +298,10 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
 
   const toggleReady = (): void => {
     send({ event: 'set_ready', data: { ready: !currentUserReady } });
+  };
+
+  const setHands = (hands: number): void => {
+    send({ event: 'set_hands', data: { hands } });
   };
 
   // Refresh right before the owner opens the list as well: a member could have joined while
@@ -387,10 +402,14 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               members={members}
               dealerUserId={dealerPlayer?.userId ?? null}
               readyUserIds={game.readyUserIds}
+              handSelections={handSelections}
               currentUserId={currentUser?.id ?? null}
               canSetReady={canSetReady}
+              canSetHands={canSetHands}
               currentUserReady={currentUserReady}
+              maxHandsPerPlayer={game.rules.maxHandsPerPlayer}
               onToggleReady={toggleReady}
+              onSetHands={setHands}
             />
 
             <Divider />
@@ -417,7 +436,11 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               )}
             </Stack>
 
-            {isSpectator ? <Alert color="blue">{t('blackjack.spectator')}</Alert> : null}
+            {isSittingOut ? (
+              <Alert color="gray">{t('blackjack.sittingOut')}</Alert>
+            ) : isSpectator ? (
+              <Alert color="blue">{t('blackjack.spectator')}</Alert>
+            ) : null}
 
             <Group role="group" aria-label={t('blackjack.actions')} gap="sm" wrap="wrap">
               <Button
@@ -537,27 +560,41 @@ interface ReadinessSectionProps {
   readonly members: readonly RoomMember[];
   readonly dealerUserId: string | null;
   readonly readyUserIds: readonly string[];
+  readonly handSelections: readonly HandSelection[];
   readonly currentUserId: string | null;
   readonly canSetReady: boolean;
+  readonly canSetHands: boolean;
   readonly currentUserReady: boolean;
+  readonly maxHandsPerPlayer: number;
   readonly onToggleReady: () => void;
+  readonly onSetHands: (hands: number) => void;
 }
 
 /**
- * Readiness of the room members for the next round. The server checks every connected
- * non-dealer, so the list shows the flags of all members while the dealer is not required.
+ * Readiness and hand selection of the room members for the next round. Only players with at
+ * least one hand block the start; zero hands mean the member sits the round out. The dealer
+ * does not play and cannot choose hands.
  */
 function ReadinessSection({
   members,
   dealerUserId,
   readyUserIds,
+  handSelections,
   currentUserId,
   canSetReady,
+  canSetHands,
   currentUserReady,
+  maxHandsPerPlayer,
   onToggleReady,
+  onSetHands,
 }: ReadinessSectionProps) {
   const { t } = useTranslation();
   const ready = new Set(readyUserIds);
+  const selections = new Map(handSelections.map((entry) => [entry.userId, entry.hands]));
+  const handOptions = Array.from({ length: maxHandsPerPlayer + 1 }, (_, hands) => ({
+    value: String(hands),
+    label: hands === 0 ? t('blackjack.hands.skip') : String(hands),
+  }));
 
   return (
     <Paper
@@ -585,34 +622,68 @@ function ReadinessSection({
         <Text size="sm" c="dimmed">
           {t('blackjack.ready.hint')}
         </Text>
+        <Text size="sm" c="dimmed">
+          {t('blackjack.hands.hint')}
+        </Text>
 
         <Stack gap={6}>
           {members.map((member) => {
             const isDealer = member.user.id === dealerUserId;
             const isReady = ready.has(member.user.id);
+            const selectedHands = selections.get(member.user.id) ?? 1;
+            const isCurrent = member.user.id === currentUserId;
             return (
               <Group key={member.user.id} justify="space-between" gap="sm" wrap="wrap">
                 <Group gap="xs" wrap="wrap">
-                  <Text size="sm" fw={member.user.id === currentUserId ? 600 : 400}>
+                  <Text size="sm" fw={isCurrent ? 600 : 400}>
                     {member.user.name}
                   </Text>
-                  {member.user.id === currentUserId ? (
+                  {isCurrent ? (
                     <Badge size="xs" variant="outline">
                       {t('room.member.you')}
                     </Badge>
                   ) : null}
                 </Group>
-                <Badge
-                  size="sm"
-                  variant="light"
-                  color={isDealer ? 'blue' : isReady ? 'green' : 'gray'}
-                >
-                  {isDealer
-                    ? t('blackjack.ready.dealer')
-                    : isReady
-                      ? t('blackjack.ready.badge.ready')
-                      : t('blackjack.ready.badge.notReady')}
-                </Badge>
+                <Group gap="xs" wrap="wrap">
+                  {isDealer ? null : isCurrent ? (
+                    <Group gap={4} wrap="nowrap">
+                      <Text size="xs" c="dimmed">
+                        {t('blackjack.hands.selectLabel')}
+                      </Text>
+                      <Select
+                        size="xs"
+                        w={86}
+                        data={handOptions}
+                        value={String(selectedHands)}
+                        onChange={(value) => {
+                          if (value !== null) {
+                            onSetHands(Number(value));
+                          }
+                        }}
+                        disabled={!canSetHands}
+                        allowDeselect={false}
+                        aria-label={t('blackjack.hands.selectLabel')}
+                      />
+                    </Group>
+                  ) : (
+                    <Badge size="sm" variant="light" color={selectedHands === 0 ? 'gray' : 'blue'}>
+                      {selectedHands === 0
+                        ? t('blackjack.hands.skip')
+                        : t('blackjack.hands.badge', { count: selectedHands })}
+                    </Badge>
+                  )}
+                  <Badge
+                    size="sm"
+                    variant="light"
+                    color={isDealer ? 'blue' : isReady ? 'green' : 'gray'}
+                  >
+                    {isDealer
+                      ? t('blackjack.ready.dealer')
+                      : isReady
+                        ? t('blackjack.ready.badge.ready')
+                        : t('blackjack.ready.badge.notReady')}
+                  </Badge>
+                </Group>
               </Group>
             );
           })}

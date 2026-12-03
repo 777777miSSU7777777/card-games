@@ -47,6 +47,15 @@ export interface HandState {
   readonly net: number;
 }
 
+/**
+ * Number of hands a room member wants to play in the next round. `0` means the member skips
+ * the round. The server clamps the value to the per-player limit of the current table.
+ */
+export interface HandSelection {
+  readonly userId: string;
+  readonly hands: number;
+}
+
 /** Public state of a player in the current round; a player owns one or more hands. */
 export interface PlayerState {
   readonly userId: string;
@@ -120,6 +129,8 @@ export interface GameView {
   scoreboard: ScoreboardEntry[];
   /** Room members who marked themselves ready for the next round, in room member order. */
   readyUserIds: string[];
+  /** Requested hands per member for the next round; missing members play one hand. */
+  readonly handSelections: HandSelection[];
   readonly rules: GameRules;
 }
 
@@ -164,6 +175,14 @@ export interface SetReadyClientEvent {
   };
 }
 
+/** Sets how many hands the caller wants to play in the next round; `0` skips the round. */
+export interface SetHandsClientEvent {
+  readonly event: 'set_hands';
+  readonly data: {
+    readonly hands: number;
+  };
+}
+
 /** A player action; the payload is always empty. */
 export interface ActionClientEvent {
   readonly event: BlackjackAction;
@@ -182,6 +201,7 @@ export type ClientEvent =
   | SetDealerClientEvent
   | StartRoundClientEvent
   | SetReadyClientEvent
+  | SetHandsClientEvent
   | ActionClientEvent
   | DealerActionClientEvent;
 
@@ -379,6 +399,16 @@ function isPlayerState(value: unknown): value is PlayerState {
   );
 }
 
+function isHandSelection(value: unknown): value is HandSelection {
+  return (
+    isRecord(value) &&
+    typeof value.userId === 'string' &&
+    typeof value.hands === 'number' &&
+    Number.isInteger(value.hands) &&
+    value.hands >= 0
+  );
+}
+
 function isGameView(value: unknown): value is GameView {
   return (
     isRecord(value) &&
@@ -395,6 +425,8 @@ function isGameView(value: unknown): value is GameView {
     Array.isArray(value.scoreboard) &&
     Array.isArray(value.readyUserIds) &&
     value.readyUserIds.every((userId) => typeof userId === 'string') &&
+    Array.isArray(value.handSelections) &&
+    value.handSelections.every(isHandSelection) &&
     isRecord(value.rules)
   );
 }

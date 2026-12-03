@@ -10,6 +10,7 @@ import {
   dealRound,
   dealerHit as engineDealerHit,
   dealerStand as engineDealerStand,
+  maxHandsForPlayerCount,
   type RandomInt,
   type RoundPlayerInput,
   toView,
@@ -33,6 +34,8 @@ import {
   type DealerScoreEntry,
   type GameState,
   type GameView,
+  type HandSelection,
+  MAX_HANDS_PER_PLAYER,
   MAX_ROUND_PLAYERS,
   type ScoreboardEntry,
 } from './blackjack.types.js';
@@ -90,7 +93,11 @@ export class BlackjackService {
         current.phase === 'settled' && changed
           ? resetToLobby(current, dealerPlayer)
           : { ...current, dealerPlayer };
-      const next = ensureDealerScore(base, dealerPlayer.userId);
+      const withSelections: GameState = {
+        ...base,
+        handSelections: pruneHandSelections(room, current.handSelections),
+      };
+      const next = ensureDealerScore(withSelections, dealerPlayer.userId);
       await this.saveState(next);
       return toView(next);
     });
@@ -117,6 +124,63 @@ export class BlackjackService {
       const next: GameState = {
         ...current,
         readyUserIds: pruneReadyUserIds(room, [...readyUserIds]),
+        handSelections: pruneHandSelections(room, current.handSelections),
+      };
+      await this.saveState(next);
+      return toView(next);
+    });
+  }
+
+  /**
+   * Sets how many hands the caller wants to play in the next round. `0` skips the round. The
+   * value is clamped to the per-player limit of the currently connected table and persisted
+   * like readiness. Only non-dealers may choose hands, and only between rounds.
+   */
+  async setHands(
+    actor: AuthUser,
+    roomId: string,
+    hands: number,
+    connectedUserIds: readonly string[],
+  ): Promise<GameView> {
+    return this.withRoomLock(roomId, async () => {
+      const room = await this.loadBlackjackRoom(actor, roomId);
+      const current = (await this.loadState(roomId)) ?? createLobbyState(roomId);
+      if (current.phase === 'player_turns' || current.phase === 'dealer_turn') {
+        throw wrongPhase('Hands can only be chosen between rounds');
+      }
+      if (current.dealerPlayer?.userId === actor.id) {
+        throw new BlackjackEngineError(
+          'ERR_BLACKJACK_INVALID_ACTION',
+          'The selected dealer does not play hands',
+        );
+      }
+      if (!Number.isInteger(hands) || hands < 0 || hands > MAX_HANDS_PER_PLAYER) {
+        throw new BlackjackEngineError('ERR_BLACKJACK_INVALID_ACTION', 'Invalid hand count');
+      }
+
+      const selections = new Map(
+        pruneHandSelections(room, current.handSelections).map((entry) => [
+          entry.userId,
+          entry.hands,
+        ]),
+      );
+      selections.set(actor.id, hands);
+      const connected = new Set(connectedUserIds);
+      connected.add(actor.id);
+      const dealerUserId = current.dealerPlayer?.userId;
+      const playerCount = room.members.filter(
+        (member) =>
+          connected.has(member.user.id) &&
+          member.user.id !== dealerUserId &&
+          (selections.get(member.user.id) ?? 1) > 0,
+      ).length;
+      const limit = maxHandsForPlayerCount(playerCount);
+      const effective = hands === 0 ? 0 : Math.min(hands, limit);
+      selections.set(actor.id, effective);
+
+      const next: GameState = {
+        ...current,
+        handSelections: pruneHandSelections(room, handSelectionsOf(selections)),
       };
       await this.saveState(next);
       return toView(next);
@@ -125,7 +189,8 @@ export class BlackjackService {
 
   /**
    * Starts a round for every connected room member except the selected dealer. Only the
-   * selected dealer may send the command, and every connected non-dealer must be ready. The
+   * selected dealer may send the command. Connected non-dealers with at least one chosen hand
+   * must be ready; a member who chose zero hands sits the round out and does not block it. The
    * dealer may be offline afterwards, but must be connected to start the round itself.
    */
   async startRound(
@@ -156,12 +221,30 @@ export class BlackjackService {
       }
 
       const connected = new Set(connectedUserIds);
-      const players: RoundPlayerInput[] = room.members
+      const selections = new Map(
+        pruneHandSelections(room, current.handSelections).map((entry) => [
+          entry.userId,
+          entry.hands,
+        ]),
+      );
+      const requested = room.members
         .filter((member) => connected.has(member.user.id) && member.user.id !== dealerPlayer.userId)
-        .map((member) => ({ userId: member.user.id, name: member.user.name }));
-      if (players.length === 0) {
+        .map((member) => ({
+          userId: member.user.id,
+          name: member.user.name,
+          hands: selections.get(member.user.id) ?? 1,
+        }));
+      const active = requested.filter((player) => player.hands > 0);
+      if (active.length === 0) {
         throw noConnectedPlayers();
       }
+      // Every hand selection is clamped to the limit of the actual round size. A player who
+      // chose more while the table was small gets the maximum allowed now instead of an error.
+      const handLimit = maxHandsForPlayerCount(active.length);
+      const players: RoundPlayerInput[] = active.map((player) => ({
+        ...player,
+        hands: Math.min(player.hands, handLimit),
+      }));
       const ready = new Set(current.readyUserIds);
       if (players.some((player) => !ready.has(player.userId))) {
         throw playersNotReady();
@@ -173,9 +256,13 @@ export class BlackjackService {
         );
       }
 
+      for (const player of players) {
+        selections.set(player.userId, player.hands ?? 1);
+      }
+      const handSelections = pruneHandSelections(room, handSelectionsOf(selections));
       const readyUserIds = pruneReadyUserIds(room, current.readyUserIds);
       const withDealer = ensureDealerScore(
-        { ...current, dealerPlayer, readyUserIds },
+        { ...current, dealerPlayer, readyUserIds, handSelections },
         dealerPlayer.userId,
       );
       const scoreboard = ensureScoreboard(withDealer.scoreboard, players);
@@ -187,6 +274,7 @@ export class BlackjackService {
         dealerPlayer,
         dealerScores: withDealer.dealerScores,
         readyUserIds,
+        handSelections,
       });
       const next = applySettlement(dealt);
       await this.saveState(next);
@@ -352,6 +440,7 @@ export function createLobbyState(roomId: string): GameState {
     currentTurnHandIndex: null,
     scoreboard: [],
     readyUserIds: [],
+    handSelections: [],
     rules: BLACKJACK_RULES,
   };
 }
@@ -400,6 +489,25 @@ function addDealerDelta(
 function pruneReadyUserIds(room: Room, readyUserIds: readonly string[]): readonly string[] {
   const ready = new Set(readyUserIds);
   return room.members.map((member) => member.user.id).filter((userId) => ready.has(userId));
+}
+
+/**
+ * Keeps only hand selections of current room members, in room member order. Missing entries
+ * mean the default of one hand.
+ */
+function pruneHandSelections(
+  room: Room,
+  selections: readonly HandSelection[],
+): readonly HandSelection[] {
+  const byUser = new Map(selections.map((entry) => [entry.userId, entry.hands]));
+  return room.members
+    .map((member) => member.user.id)
+    .filter((userId) => byUser.has(userId))
+    .map((userId) => ({ userId, hands: byUser.get(userId) ?? 0 }));
+}
+
+function handSelectionsOf(selections: ReadonlyMap<string, number>): readonly HandSelection[] {
+  return [...selections].map(([userId, hands]) => ({ userId, hands }));
 }
 
 function ensureScoreboard(

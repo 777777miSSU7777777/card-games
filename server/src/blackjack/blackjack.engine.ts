@@ -12,6 +12,7 @@ import {
   type GameState,
   type GameView,
   type HandOutcome,
+  type HandSelection,
   type HandState,
   MAX_HANDS_PER_PLAYER,
   MAX_ROUND_PLAYERS,
@@ -63,6 +64,8 @@ export function tableHandCount(players: readonly PlayerState[]): number {
 export interface RoundPlayerInput {
   readonly userId: string;
   readonly name: string;
+  /** Hands dealt to this player; defaults to one. The service filters out zero-hand players. */
+  readonly hands?: number;
 }
 
 /**
@@ -83,6 +86,8 @@ export interface DealRoundContext {
    * non-dealer is ready before dealing; the engine keeps the list across the new round.
    */
   readonly readyUserIds: readonly string[];
+  /** Hand selections per room member, already clamped by the service; kept across the round. */
+  readonly handSelections: readonly HandSelection[];
 }
 
 /** One settled hand of a player; a player has one entry per hand after splits. */
@@ -238,14 +243,30 @@ export function dealRound(
     );
   }
 
+  const handCounts = roundPlayers.map((player) => player.hands ?? 1);
+  const tableHands = handCounts.reduce((sum, count) => sum + count, 0);
+  if (
+    handCounts.some((count) => !Number.isInteger(count) || count < 1) ||
+    tableHands > MAX_TABLE_HANDS
+  ) {
+    throw new BlackjackEngineError(
+      'ERR_BLACKJACK_HAND_LIMIT_REACHED',
+      `A table supports at most ${MAX_TABLE_HANDS} hands`,
+    );
+  }
+
   let deck = shuffleDeck(createDeck(), randomInt);
-  const hands: Card[][] = roundPlayers.map(() => []);
+  const hands: Card[][][] = handCounts.map((count) =>
+    Array.from({ length: count }, () => [] as Card[]),
+  );
 
   for (let pass = 0; pass < 2; pass += 1) {
-    for (const hand of hands) {
-      const drawn = drawCard(deck);
-      deck = drawn.deck;
-      hand.push(drawn.card);
+    for (const playerHands of hands) {
+      for (const hand of playerHands) {
+        const drawn = drawCard(deck);
+        deck = drawn.deck;
+        hand.push(drawn.card);
+      }
     }
   }
 
@@ -256,14 +277,11 @@ export function dealRound(
     dealerCards.push(drawn.card);
   }
 
-  const dealtPlayers: PlayerState[] = roundPlayers.map((player, index) => {
-    const cards = hands[index] ?? [];
-    return {
-      userId: player.userId,
-      name: player.name,
-      hands: [dealHand(cards)],
-    };
-  });
+  const dealtPlayers: PlayerState[] = roundPlayers.map((player, index) => ({
+    userId: player.userId,
+    name: player.name,
+    hands: (hands[index] ?? []).map((cards) => dealHand(cards)),
+  }));
 
   const firstTurn = firstPlayingHand(dealtPlayers);
   const state: GameState = {
@@ -279,6 +297,7 @@ export function dealRound(
     currentTurnHandIndex: firstTurn?.handIndex ?? null,
     scoreboard: [...context.scoreboard],
     readyUserIds: [...context.readyUserIds],
+    handSelections: [...context.handSelections],
     rules: context.rules,
   };
 
@@ -631,6 +650,7 @@ export function toView(state: GameState): GameView {
       currentTurnHandIndex: null,
       scoreboard,
       readyUserIds: [...state.readyUserIds],
+      handSelections: [...state.handSelections],
       rules: state.rules,
     };
   }
@@ -653,6 +673,7 @@ export function toView(state: GameState): GameView {
       currentTurnHandIndex: state.currentTurnHandIndex,
       scoreboard,
       readyUserIds: [...state.readyUserIds],
+      handSelections: [...state.handSelections],
       rules: state.rules,
     };
   }
@@ -673,6 +694,7 @@ export function toView(state: GameState): GameView {
     currentTurnHandIndex: null,
     scoreboard,
     readyUserIds: [...state.readyUserIds],
+    handSelections: [...state.handSelections],
     rules: state.rules,
   };
 }

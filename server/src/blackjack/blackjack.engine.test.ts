@@ -104,6 +104,7 @@ function makeState(overrides: Partial<GameState> = {}): GameState {
     currentTurnHandIndex: currentTurnUserId === null ? null : 0,
     scoreboard: [],
     readyUserIds: [],
+    handSelections: [],
     rules: BLACKJACK_RULES,
     ...overrides,
   };
@@ -139,6 +140,7 @@ function dealContext(round = 1, overrides: Partial<DealRoundContext> = {}): Deal
     dealerPlayer: null,
     dealerScores: [],
     readyUserIds: [],
+    handSelections: [],
     ...overrides,
   };
 }
@@ -291,6 +293,44 @@ test('dealRound accepts six players with a reserve and rejects seven with a tabl
   }));
   expectEngineError('ERR_BLACKJACK_TABLE_FULL', () =>
     dealRound(players7, seededRandomInt(7), dealContext()),
+  );
+});
+
+test('dealRound deals the requested number of hands to every player', () => {
+  const players = [
+    { userId: 'multi-1', name: 'Multi One', hands: 2 },
+    { userId: 'multi-2', name: 'Multi Two', hands: 1 },
+  ];
+  const state = dealRound(players, seededRandomInt(5), dealContext());
+
+  assert.equal(state.players.length, 2);
+  assert.equal(state.players[0]?.hands.length, 2);
+  assert.equal(state.players[1]?.hands.length, 1);
+  assert.equal(tableHandCount(state.players), 3);
+  for (const player of state.players) {
+    for (const hand of player.hands) {
+      assert.equal(hand.cards.length, 2);
+      assert.equal(hand.total, handTotal(hand.cards));
+      assert.equal(hand.bet, BET);
+    }
+  }
+  const activePlayer = state.players.find((player) =>
+    player.hands.some((hand) => hand.status === 'playing'),
+  );
+  if (activePlayer) {
+    assert.equal(state.currentTurnUserId, activePlayer.userId);
+    assert.equal(activePlayer.hands[state.currentTurnHandIndex ?? -1]?.status, 'playing');
+  }
+});
+
+test('dealRound rejects a table that requests more than 12 hands', () => {
+  const players = [
+    { userId: 'many-1', name: 'Many One', hands: 4 },
+    { userId: 'many-2', name: 'Many Two', hands: 4 },
+    { userId: 'many-3', name: 'Many Three', hands: 5 },
+  ];
+  expectEngineError('ERR_BLACKJACK_HAND_LIMIT_REACHED', () =>
+    dealRound(players, seededRandomInt(5), dealContext()),
   );
 });
 

@@ -103,6 +103,17 @@ export interface DealerState {
   readonly hidden: boolean;
 }
 
+/**
+ * Number of hands a room member wants to play in the next round. `0` means the member skips
+ * the round: they are not dealt cards, do not need to be ready and do not block the start.
+ * The value is kept between rounds like readiness; the server clamps it to the per-player
+ * limit of the current table size when it is set and again when a round starts.
+ */
+export interface HandSelection {
+  readonly userId: string;
+  readonly hands: number;
+}
+
 /** Cumulative score of a user. No balance or money is kept anywhere. */
 export interface ScoreboardEntry {
   readonly userId: string;
@@ -192,6 +203,8 @@ export interface GameView {
    * when `start_round` is sent.
    */
   readonly readyUserIds: readonly string[];
+  /** Requested hands per room member for the next round; missing members play one hand. */
+  readonly handSelections: readonly HandSelection[];
   readonly rules: GameRules;
 }
 
@@ -232,6 +245,8 @@ export interface GameState {
    * rounds and dealer changes; `start_round` requires every connected non-dealer to be here.
    */
   readonly readyUserIds: readonly string[];
+  /** Requested hands per room member for the next round; missing members play one hand. */
+  readonly handSelections: readonly HandSelection[];
   readonly rules: GameRules;
 }
 
@@ -268,6 +283,19 @@ export interface SetReadyClientEvent {
 }
 
 /**
+ * Sets how many hands the caller wants to play in the next round. Accepted in `lobby` and
+ * `settled` from any non-dealer room member; `0` skips the round. The server clamps the value
+ * to the per-player limit of the current table size and may clamp it again at start if the
+ * table composition changed.
+ */
+export interface SetHandsClientEvent {
+  readonly event: 'set_hands';
+  readonly data: {
+    readonly hands: number;
+  };
+}
+
+/**
  * Selects a room member as the dealer-player. Accepted from the room owner in `lobby` and
  * `settled`; changing the dealer in `settled` drops the finished round's view back to `lobby`.
  */
@@ -300,6 +328,7 @@ export type ClientEvent =
   | SetDealerClientEvent
   | StartRoundClientEvent
   | SetReadyClientEvent
+  | SetHandsClientEvent
   | ActionClientEvent
   | DealerActionClientEvent;
 

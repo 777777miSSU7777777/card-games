@@ -9,6 +9,7 @@ import {
   handTotal,
   isBlackjack,
   type RandomInt,
+  tableHandCount,
 } from './blackjack.engine.js';
 import { errorCodeOf } from './blackjack.errors.js';
 import { BlackjackService, createLobbyState } from './blackjack.service.js';
@@ -43,6 +44,21 @@ const carol: AuthUser = {
 const dave: AuthUser = {
   id: '2a3b4c5d-6e7f-4081-92a3-b4c5d6e7f809',
   name: 'Dave',
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+const erin: AuthUser = {
+  id: '3b4c5d6e-7f80-4192-a3b4-c5d6e7f8091a',
+  name: 'Erin',
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+const frank: AuthUser = {
+  id: '4c5d6e7f-8091-42a3-b4c5-d6e7f8091a2b',
+  name: 'Frank',
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+const grace: AuthUser = {
+  id: '5d6e7f80-91a2-43b4-c5d6-e7f8091a2b3c',
+  name: 'Grace',
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
@@ -695,6 +711,124 @@ test('startRound rejects a table with seven connected non-dealer players', async
       ),
     (error: unknown) =>
       error instanceof BlackjackEngineError && error.code === 'ERR_BLACKJACK_TABLE_FULL',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('setHands clamps a chosen count to the current table limit and accepts zero', async () => {
+  const members = [alice, bob, carol, dave, erin, frank, grace];
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, dave));
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', members)]);
+  const service = makeService(store, rooms);
+  const connected = members.map((member) => member.id);
+
+  const clamped = await service.setHands(alice, ROOM_ID, 5, connected);
+  // Six connected non-dealers -> the per-player limit is floor(12 / 6) = 2.
+  assert.deepEqual(clamped.handSelections, [{ userId: alice.id, hands: 2 }]);
+
+  const skipped = await service.setHands(alice, ROOM_ID, 0, connected);
+  assert.deepEqual(skipped.handSelections, [{ userId: alice.id, hands: 0 }]);
+  assert.equal(store.states.get(ROOM_ID)?.phase, 'lobby');
+});
+
+test('setHands allows six hands for a lone player and rejects the selected dealer', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, makeLobby(ROOM_ID, dave));
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, dave])]);
+  const service = makeService(store, rooms);
+
+  const view = await service.setHands(alice, ROOM_ID, 6, [alice.id, dave.id]);
+  assert.deepEqual(view.handSelections, [{ userId: alice.id, hands: 6 }]);
+
+  await assert.rejects(
+    () => service.setHands(dave, ROOM_ID, 2, [alice.id, dave.id]),
+    (error: unknown) =>
+      error instanceof BlackjackEngineError && error.code === 'ERR_BLACKJACK_INVALID_ACTION',
+  );
+});
+
+test('setHands is rejected during an active round', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, makeState());
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.setHands(alice, ROOM_ID, 2, [alice.id, bob.id]),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_WRONG_PHASE',
+  );
+  assert.equal(store.saveCount, 0);
+});
+
+test('startRound deals the chosen number of hands and lets a zero-hand player sit out', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, dave),
+    readyUserIds: [bob.id],
+    handSelections: [
+      { userId: alice.id, hands: 0 },
+      { userId: bob.id, hands: 3 },
+    ],
+  });
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, bob, dave])]);
+  const service = makeService(store, rooms);
+
+  const view = await service.startRound(dave, ROOM_ID, [alice.id, bob.id, dave.id]);
+
+  // Alice chose zero hands, so she neither plays nor needs to be ready.
+  assert.deepEqual(
+    view.players.map((player) => player.userId),
+    [bob.id],
+  );
+  assert.equal(view.players[0]?.hands.length, 3);
+  assert.deepEqual(view.scoreboard, [{ userId: bob.id, name: 'Bob', score: 0 }]);
+  assert.deepEqual(view.handSelections, [
+    { userId: alice.id, hands: 0 },
+    { userId: bob.id, hands: 3 },
+  ]);
+});
+
+test('startRound clamps selected hands to the limit of the actual six-player table', async () => {
+  const players = [alice, bob, carol, erin, frank, grace];
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, dave),
+    readyUserIds: players.map((player) => player.id),
+    handSelections: players.map((player) => ({ userId: player.id, hands: 6 })),
+  });
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [...players, dave])]);
+  const service = makeService(store, rooms);
+
+  const view = await service.startRound(
+    dave,
+    ROOM_ID,
+    [...players, dave].map((member) => member.id),
+  );
+
+  // Six players share the 12-hand ceiling: every one of them gets two hands.
+  assert.equal(tableHandCount(view.players), 12);
+  for (const player of view.players) {
+    assert.equal(player.hands.length, 2);
+  }
+  assert.deepEqual(
+    view.handSelections.map((entry) => [entry.userId, entry.hands]),
+    players.map((player) => [player.id, 2]),
+  );
+});
+
+test('startRound reports no players when every connected player chose zero hands', async () => {
+  const store = new FakeStore();
+  store.states.set(ROOM_ID, {
+    ...makeLobby(ROOM_ID, dave),
+    handSelections: [{ userId: alice.id, hands: 0 }],
+  });
+  const rooms = new FakeRoomsService([makeRoom(ROOM_ID, 'blackjack', [alice, dave])]);
+  const service = makeService(store, rooms);
+
+  await assert.rejects(
+    () => service.startRound(dave, ROOM_ID, [alice.id, dave.id]),
+    (error: unknown) => errorCodeOf(error) === 'ERR_BLACKJACK_NO_PLAYERS',
   );
   assert.equal(store.saveCount, 0);
 });

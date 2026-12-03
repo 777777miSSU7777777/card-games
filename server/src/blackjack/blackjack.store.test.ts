@@ -84,6 +84,7 @@ function makeState(): GameState {
     currentTurnHandIndex: 0,
     scoreboard: [{ userId: 'user-1', name: 'Alice', score: 0 }],
     readyUserIds: ['user-1'],
+    handSelections: [],
     rules: BLACKJACK_RULES,
   };
 }
@@ -124,6 +125,22 @@ test('RedisGameStore refreshes the TTL on every save and loads the round-trip st
   assert.deepEqual(await store.load(ROOM_ID), { ...state, round: 3 });
 });
 
+test('RedisGameStore round-trips hand selections', async () => {
+  const redis = new FakeRedis();
+  const store = new RedisGameStore(redis as unknown as Redis, makeLogger([]));
+  const state: GameState = {
+    ...makeState(),
+    handSelections: [
+      { userId: 'user-1', hands: 0 },
+      { userId: 'user-2', hands: 6 },
+    ],
+  };
+
+  await store.save(state);
+
+  assert.deepEqual(await store.load(ROOM_ID), state);
+});
+
 test('RedisGameStore treats a missing key as no state', async () => {
   const store = new RedisGameStore(new FakeRedis() as unknown as Redis, makeLogger([]));
   assert.equal(await store.load(ROOM_ID), null);
@@ -137,6 +154,7 @@ test('RedisGameStore normalizes a legacy snapshot without dealer and readiness f
   delete legacy.dealerPlayer;
   delete legacy.dealerScores;
   delete legacy.readyUserIds;
+  delete legacy.handSelections;
 
   redis.values.set(gameStateKey(ROOM_ID), JSON.stringify(legacy));
 
@@ -145,6 +163,7 @@ test('RedisGameStore normalizes a legacy snapshot without dealer and readiness f
   assert.equal(loaded.dealerPlayer, null);
   assert.deepEqual(loaded.dealerScores, []);
   assert.deepEqual(loaded.readyUserIds, []);
+  assert.deepEqual(loaded.handSelections, []);
   assert.equal(warnings.length, 0);
 });
 
@@ -268,6 +287,11 @@ test('RedisGameStore rejects nested corruption in players, cards, dealer, scoreb
     { ...valid, readyUserIds: 'not-an-array' },
     { ...valid, readyUserIds: [null] },
     { ...valid, readyUserIds: [42] },
+    { ...valid, handSelections: 'not-an-array' },
+    { ...valid, handSelections: [null] },
+    { ...valid, handSelections: [{ userId: player.userId, hands: -1 }] },
+    { ...valid, handSelections: [{ userId: player.userId, hands: 7 }] },
+    { ...valid, handSelections: [{ userId: player.userId, hands: 'two' }] },
     { ...valid, rules: { ...valid.rules, maxPlayers: 0 } },
     { ...valid, rules: { ...valid.rules, splitAllowed: null } },
     { ...valid, rules: null },
