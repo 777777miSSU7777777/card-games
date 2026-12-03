@@ -163,7 +163,12 @@ export function RoomScreen() {
         </Group>
 
         {room.game === 'blackjack' ? (
-          <BlackjackTable roomId={room.id} members={room.members} isOwner={isOwner} />
+          <BlackjackTable
+            roomId={room.id}
+            members={room.members}
+            isOwner={isOwner}
+            onKickMember={(member) => openConfirm({ type: 'kick', member })}
+          />
         ) : null}
 
         {isOwner && inviteCode !== null ? (
@@ -183,38 +188,6 @@ export function RoomScreen() {
             </Group>
           </Stack>
         ) : null}
-
-        <Stack gap="sm">
-          <Title order={2}>{t('room.members.title')}</Title>
-
-          {room.members.map((member) => (
-            <Paper key={member.user.id} withBorder radius="md" p="sm">
-              <Group justify="space-between" align="center" wrap="nowrap">
-                <Group gap="sm">
-                  <Text fw={500}>{member.user.name}</Text>
-                  <Badge color={member.role === 'owner' ? 'blue' : 'gray'} variant="light">
-                    {t(roleLabelKey(member.role))}
-                  </Badge>
-                  {member.user.id === currentUser.id ? (
-                    <Badge variant="outline">{t('room.member.you')}</Badge>
-                  ) : null}
-                </Group>
-
-                {isOwner && member.role === 'invited' ? (
-                  <Button
-                    size="xs"
-                    variant="light"
-                    color="red"
-                    disabled={pending}
-                    onClick={() => openConfirm({ type: 'kick', member })}
-                  >
-                    {t('room.kick')}
-                  </Button>
-                ) : null}
-              </Group>
-            </Paper>
-          ))}
-        </Stack>
 
         <Group>
           {isOwner ? (

@@ -126,10 +126,7 @@ export const en: Record<MessageKey, string> = {
   'blackjack.limits': 'Up to {{players}} players and {{hands}} hands per table.',
   'blackjack.handLimit': 'At this table size a player may have up to {{limit}} hands.',
   'blackjack.hands.selectLabel': 'Hands',
-  'blackjack.hands.badge': 'Hands: {{count}}',
   'blackjack.hands.skip': 'Skip round',
-  'blackjack.hands.hint':
-    'Choose the number of hands for the next round; 0 skips it. The server reduces the number to the limit of the current table size.',
   'blackjack.card.aria': '{{rank}} of {{suit}}',
   'blackjack.card.back': 'Face-down card',
   'blackjack.suit.clubs': 'clubs',
@@ -151,13 +148,8 @@ export const en: Record<MessageKey, string> = {
   'blackjack.sittingOut':
     'You chose to skip this round. Pick the number of hands before the next one.',
   'blackjack.lobby.empty': 'The round has not started yet. Start it when the players are ready.',
-  'blackjack.scoreboard.title': 'Score',
-  'blackjack.scoreboard.empty': 'The score will appear after the first round.',
   'blackjack.actions': 'Actions',
   'blackjack.actions.help': 'Actions help',
-  'blackjack.ready.title': 'Readiness and hands',
-  'blackjack.ready.hint':
-    'The dealer starts the round once every connected player with at least one hand is ready.',
   'blackjack.ready.mark': 'Ready',
   'blackjack.ready.unmark': 'Not ready',
   'blackjack.ready.badge.ready': 'Ready',

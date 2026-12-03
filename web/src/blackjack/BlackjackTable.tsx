@@ -9,7 +9,6 @@ import {
   Select,
   Stack,
   Text,
-  Title,
   Tooltip,
 } from '@mantine/core';
 import { type ReactNode, useEffect, useRef } from 'react';
@@ -21,7 +20,6 @@ import type {
   DealerState,
   GameView,
   HandOutcome,
-  HandSelection,
   HandState,
   Phase,
   PlayerState,
@@ -147,6 +145,8 @@ interface BlackjackTableProps {
   readonly members: readonly RoomMember[];
   /** Whether the current user owns the room and may change the dealer. */
   readonly isOwner: boolean;
+  /** Opens the room's kick confirmation for an invited member. */
+  readonly onKickMember: (member: RoomMember) => void;
 }
 
 /**
@@ -156,7 +156,7 @@ interface BlackjackTableProps {
  * `blackjack` slice and disconnects on unmount (leaving the room or going back). It renders the
  * authoritative `GameView` and sends player intents only; all rules stay on the server.
  */
-export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps) {
+export function BlackjackTable({ roomId, members, isOwner, onKickMember }: BlackjackTableProps) {
   const dispatch = useAppDispatch();
   const { locale, t } = useTranslation();
   const game = useAppSelector((state) => state.blackjack.game);
@@ -237,7 +237,6 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     currentUser !== null && (game?.readyUserIds.includes(currentUser.id) ?? false);
   const canSetReady = connectionOpen && betweenRounds && !isDealerPlayer;
   const canSetHands = connectionOpen && betweenRounds && !isDealerPlayer;
-  const handSelections = game?.handSelections ?? [];
   const isMyTurn =
     connectionOpen &&
     game !== null &&
@@ -299,6 +298,14 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
     void dispatch(refreshRoom(roomId));
   };
 
+  const handOptions =
+    game === null
+      ? []
+      : Array.from({ length: game.rules.maxHandsPerPlayer + 1 }, (_, hands) => ({
+          value: String(hands),
+          label: hands === 0 ? t('blackjack.hands.skip') : String(hands),
+        }));
+
   const actionBar = (
     <div className="blackjack-table__actionbar">
       <div className="blackjack-table__action-head">
@@ -308,9 +315,17 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
           label={t('blackjack.start.dealerOnly')}
         />
       </div>
-      <Group role="group" aria-label={t('blackjack.actions')} gap="sm" wrap="wrap" justify="center">
+      <Group
+        className="blackjack-table__action-buttons"
+        role="group"
+        aria-label={t('blackjack.actions')}
+        gap="xs"
+        wrap="wrap"
+        justify="center"
+      >
         {isDealerPlayer ? (
           <Button
+            size="xs"
             onClick={() => send({ event: 'start_round', data: {} })}
             disabled={!canStartRound}
           >
@@ -325,13 +340,19 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
                 {t('blackjack.dealer.soft17Hint')}
               </Text>
               <Button
+                size="xs"
                 variant="light"
                 onClick={() => sendDealerAction('dealer_hit')}
                 disabled={!canDealerHit}
               >
                 {t('blackjack.action.dealerHit')}
               </Button>
-              <Button variant="light" color="gray" onClick={() => sendDealerAction('dealer_stand')}>
+              <Button
+                size="xs"
+                variant="light"
+                color="gray"
+                onClick={() => sendDealerAction('dealer_stand')}
+              >
                 {t('blackjack.action.dealerStand')}
               </Button>
             </>
@@ -342,10 +363,16 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
           )
         ) : isDealerPlayer ? null : (
           <>
-            <Button variant="light" onClick={() => sendAction('hit')} disabled={!isMyTurn}>
+            <Button
+              size="xs"
+              variant="light"
+              onClick={() => sendAction('hit')}
+              disabled={!isMyTurn}
+            >
               {t('blackjack.action.hit')}
             </Button>
             <Button
+              size="xs"
               variant="light"
               color="gray"
               onClick={() => sendAction('stand')}
@@ -354,6 +381,7 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               {t('blackjack.action.stand')}
             </Button>
             <Button
+              size="xs"
               variant="light"
               color="yellow"
               onClick={() => sendAction('double')}
@@ -362,6 +390,7 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               {t('blackjack.action.double')}
             </Button>
             <Button
+              size="xs"
               variant="light"
               color="grape"
               onClick={() => sendAction('split')}
@@ -372,6 +401,36 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
           </>
         )}
       </Group>
+
+      {canSetHands || canSetReady ? (
+        <div className="blackjack-table__ready-controls">
+          <span className="blackjack-table__ready-label">{t('blackjack.hands.selectLabel')}</span>
+          <Select
+            size="xs"
+            w={92}
+            data={handOptions}
+            value={String(currentUserSelection ?? 1)}
+            onChange={(value) => {
+              if (value !== null) {
+                setHands(Number(value));
+              }
+            }}
+            disabled={!canSetHands}
+            allowDeselect={false}
+            aria-label={t('blackjack.hands.selectLabel')}
+          />
+          {canSetReady ? (
+            <Button
+              size="xs"
+              variant={currentUserReady ? 'light' : 'filled'}
+              color={currentUserReady ? 'gray' : 'green'}
+              onClick={toggleReady}
+            >
+              {currentUserReady ? t('blackjack.ready.unmark') : t('blackjack.ready.mark')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 
@@ -415,12 +474,27 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
               />
             ) : null}
 
-            <TableHeader
-              connection={connection}
-              phase={phase}
-              round={game?.round ?? 0}
-              rules={game?.rules ?? null}
-            />
+            <div className="blackjack-table__felt-right">
+              <TableHeader
+                connection={connection}
+                phase={phase}
+                round={game?.round ?? 0}
+                rules={game?.rules ?? null}
+              />
+
+              {game !== null ? (
+                <ParticipantsPanel
+                  members={members}
+                  dealerUserId={dealerPlayer?.userId ?? null}
+                  dealerScore={dealerPlayer?.score ?? 0}
+                  readyUserIds={game.readyUserIds}
+                  scoreboard={playingScoreboard}
+                  currentUserId={currentUser?.id ?? null}
+                  isOwner={isOwner}
+                  onKickMember={onKickMember}
+                />
+              ) : null}
+            </div>
           </div>
 
           {game === null ? (
@@ -483,35 +557,10 @@ export function BlackjackTable({ roomId, members, isOwner }: BlackjackTableProps
           )}
         </div>
 
-        {game !== null ? (
-          <>
-            {isSittingOut ? (
-              <Alert color="gray">{t('blackjack.sittingOut')}</Alert>
-            ) : isSpectator ? (
-              <Alert color="blue">{t('blackjack.spectator')}</Alert>
-            ) : null}
-
-            <div className="blackjack-table__panels">
-              <ReadinessSection
-                members={members}
-                dealerUserId={dealerPlayer?.userId ?? null}
-                readyUserIds={game.readyUserIds}
-                handSelections={handSelections}
-                currentUserId={currentUser?.id ?? null}
-                canSetReady={canSetReady}
-                canSetHands={canSetHands}
-                currentUserReady={currentUserReady}
-                maxHandsPerPlayer={game.rules.maxHandsPerPlayer}
-                onToggleReady={toggleReady}
-                onSetHands={setHands}
-              />
-
-              <ScoreboardSection
-                scoreboard={playingScoreboard}
-                currentUserId={currentUser?.id ?? null}
-              />
-            </div>
-          </>
+        {isSittingOut ? (
+          <Alert color="gray">{t('blackjack.sittingOut')}</Alert>
+        ) : isSpectator ? (
+          <Alert color="blue">{t('blackjack.spectator')}</Alert>
         ) : null}
       </Stack>
     </Paper>
@@ -608,193 +657,95 @@ function HelpButton({ label, ariaLabel }: HelpButtonProps) {
   );
 }
 
-interface ScoreboardSectionProps {
-  readonly scoreboard: readonly ScoreboardEntry[];
-  readonly currentUserId: string | null;
-}
-
-/** Cumulative score panel shown next to readiness below the table. */
-function ScoreboardSection({ scoreboard, currentUserId }: ScoreboardSectionProps) {
-  const { t } = useTranslation();
-
-  return (
-    <Paper
-      component="section"
-      aria-label={t('blackjack.scoreboard.title')}
-      withBorder
-      radius="md"
-      p="md"
-    >
-      <Stack gap="xs">
-        <Title order={3}>{t('blackjack.scoreboard.title')}</Title>
-        {scoreboard.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            {t('blackjack.scoreboard.empty')}
-          </Text>
-        ) : (
-          <Stack gap={6}>
-            {scoreboard.map((entry) => (
-              <Group key={entry.userId} justify="space-between" gap="sm" wrap="wrap">
-                <Group gap="xs" wrap="wrap">
-                  <Text size="sm" fw={entry.userId === currentUserId ? 600 : 400}>
-                    {entry.name}
-                  </Text>
-                  {entry.userId === currentUserId ? (
-                    <Badge size="xs" variant="outline">
-                      {t('room.member.you')}
-                    </Badge>
-                  ) : null}
-                </Group>
-                <Text
-                  size="sm"
-                  fw={600}
-                  c={entry.score > 0 ? 'green.7' : entry.score < 0 ? 'red.7' : undefined}
-                >
-                  {formatSigned(entry.score)}
-                </Text>
-              </Group>
-            ))}
-          </Stack>
-        )}
-      </Stack>
-    </Paper>
-  );
-}
-
-interface ReadinessSectionProps {
+interface ParticipantsPanelProps {
   readonly members: readonly RoomMember[];
   readonly dealerUserId: string | null;
+  readonly dealerScore: number;
   readonly readyUserIds: readonly string[];
-  readonly handSelections: readonly HandSelection[];
+  readonly scoreboard: readonly ScoreboardEntry[];
   readonly currentUserId: string | null;
-  readonly canSetReady: boolean;
-  readonly canSetHands: boolean;
-  readonly currentUserReady: boolean;
-  readonly maxHandsPerPlayer: number;
-  readonly onToggleReady: () => void;
-  readonly onSetHands: (hands: number) => void;
+  readonly isOwner: boolean;
+  readonly onKickMember: (member: RoomMember) => void;
 }
 
-/**
- * Readiness and hand selection of the room members for the next round. Only players with at
- * least one hand block the start; zero hands mean the member sits the round out. The dealer
- * does not play and cannot choose hands.
- */
-function ReadinessSection({
+/** Room members, their scores and readiness; shown in the right rail of the felt. */
+function ParticipantsPanel({
   members,
   dealerUserId,
+  dealerScore,
   readyUserIds,
-  handSelections,
+  scoreboard,
   currentUserId,
-  canSetReady,
-  canSetHands,
-  currentUserReady,
-  maxHandsPerPlayer,
-  onToggleReady,
-  onSetHands,
-}: ReadinessSectionProps) {
+  isOwner,
+  onKickMember,
+}: ParticipantsPanelProps) {
   const { t } = useTranslation();
   const ready = new Set(readyUserIds);
-  const selections = new Map(handSelections.map((entry) => [entry.userId, entry.hands]));
-  const handOptions = Array.from({ length: maxHandsPerPlayer + 1 }, (_, hands) => ({
-    value: String(hands),
-    label: hands === 0 ? t('blackjack.hands.skip') : String(hands),
-  }));
+  const scoreByUser = new Map(scoreboard.map((entry) => [entry.userId, entry.score]));
 
   return (
-    <Paper
-      component="section"
-      aria-label={t('blackjack.ready.title')}
-      withBorder
-      radius="md"
-      p="md"
-    >
-      <Stack gap="sm">
-        <Group justify="space-between" gap="sm" wrap="wrap">
-          <Title order={3}>{t('blackjack.ready.title')}</Title>
-          {canSetReady ? (
-            <Button
-              size="xs"
-              variant={currentUserReady ? 'light' : 'filled'}
-              color={currentUserReady ? 'gray' : 'green'}
-              onClick={onToggleReady}
-            >
-              {currentUserReady ? t('blackjack.ready.unmark') : t('blackjack.ready.mark')}
-            </Button>
-          ) : null}
-        </Group>
+    <section className="bj-participants" aria-label={t('room.members.title')}>
+      <span className="bj-eyebrow">{t('room.members.title')}</span>
 
-        <Text size="sm" c="dimmed">
-          {t('blackjack.ready.hint')}
-        </Text>
-        <Text size="sm" c="dimmed">
-          {t('blackjack.hands.hint')}
-        </Text>
+      <ul className="bj-participants__list">
+        {members.map((member) => {
+          const isDealer = member.user.id === dealerUserId;
+          const isCurrent = member.user.id === currentUserId;
+          const isReady = ready.has(member.user.id);
+          const score = isDealer ? dealerScore : (scoreByUser.get(member.user.id) ?? 0);
+          const canKick = isOwner && member.role === 'invited';
 
-        <Stack gap={6}>
-          {members.map((member) => {
-            const isDealer = member.user.id === dealerUserId;
-            const isReady = ready.has(member.user.id);
-            const selectedHands = selections.get(member.user.id) ?? 1;
-            const isCurrent = member.user.id === currentUserId;
-            return (
-              <Group key={member.user.id} justify="space-between" gap="sm" wrap="wrap">
-                <Group gap="xs" wrap="wrap">
-                  <Text size="sm" fw={isCurrent ? 600 : 400}>
-                    {member.user.name}
-                  </Text>
-                  {isCurrent ? (
-                    <Badge size="xs" variant="outline">
-                      {t('room.member.you')}
-                    </Badge>
-                  ) : null}
-                </Group>
-                <Group gap="xs" wrap="wrap">
-                  {isDealer ? null : isCurrent ? (
-                    <Group gap={4} wrap="nowrap">
-                      <Text size="xs" c="dimmed">
-                        {t('blackjack.hands.selectLabel')}
-                      </Text>
-                      <Select
-                        size="xs"
-                        w={86}
-                        data={handOptions}
-                        value={String(selectedHands)}
-                        onChange={(value) => {
-                          if (value !== null) {
-                            onSetHands(Number(value));
-                          }
-                        }}
-                        disabled={!canSetHands}
-                        allowDeselect={false}
-                        aria-label={t('blackjack.hands.selectLabel')}
-                      />
-                    </Group>
-                  ) : (
-                    <Badge size="sm" variant="light" color={selectedHands === 0 ? 'gray' : 'blue'}>
-                      {selectedHands === 0
-                        ? t('blackjack.hands.skip')
-                        : t('blackjack.hands.badge', { count: selectedHands })}
-                    </Badge>
-                  )}
-                  <Badge
-                    size="sm"
-                    variant="light"
-                    color={isDealer ? 'blue' : isReady ? 'green' : 'gray'}
-                  >
-                    {isDealer
-                      ? t('blackjack.ready.dealer')
-                      : isReady
-                        ? t('blackjack.ready.badge.ready')
-                        : t('blackjack.ready.badge.notReady')}
+          return (
+            <li key={member.user.id} className="bj-participant">
+              <div className="bj-participant__identity">
+                <span className="bj-participant__name">{member.user.name}</span>
+                {isDealer ? (
+                  <Badge color="blue" size="xs" variant="light">
+                    {t('blackjack.ready.dealer')}
                   </Badge>
-                </Group>
-              </Group>
-            );
-          })}
-        </Stack>
-      </Stack>
-    </Paper>
+                ) : null}
+                {isCurrent ? (
+                  <Badge size="xs" variant="light">
+                    {t('room.member.you')}
+                  </Badge>
+                ) : null}
+              </div>
+
+              <span
+                className={`bj-participant__score${score > 0 ? ' is-positive' : score < 0 ? ' is-negative' : ''}`}
+              >
+                {formatSigned(score)}
+              </span>
+
+              <div className="bj-participant__ready">
+                {isDealer ? (
+                  <span className="bj-muted">—</span>
+                ) : (
+                  <Badge color={isReady ? 'green' : 'gray'} size="xs" variant="light">
+                    {isReady
+                      ? t('blackjack.ready.badge.ready')
+                      : t('blackjack.ready.badge.notReady')}
+                  </Badge>
+                )}
+              </div>
+
+              {canKick ? (
+                <button
+                  type="button"
+                  className="bj-participant__kick"
+                  aria-label={`${t('room.kick')}: ${member.user.name}`}
+                  onClick={() => onKickMember(member)}
+                >
+                  ×
+                </button>
+              ) : (
+                <span className="bj-participant__kick-spacer" aria-hidden="true" />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

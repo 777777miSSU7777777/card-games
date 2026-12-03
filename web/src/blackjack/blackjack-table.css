@@ -491,6 +491,10 @@
   gap: 6px;
 }
 
+.blackjack-table__action-buttons {
+  margin-block: 4px;
+}
+
 .blackjack-table__action-label {
   color: rgba(244, 224, 168, 0.62);
   font-size: 11px;
@@ -499,11 +503,122 @@
   text-transform: uppercase;
 }
 
-.blackjack-table__panels {
+.blackjack-table__felt-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.bj-participants {
+  width: min(100%, 320px);
+  padding: 10px 12px;
+  border: 1px solid rgba(244, 224, 168, 0.16);
+  border-radius: 12px;
+  background: rgba(2, 26, 16, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+.bj-participants__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bj-participant {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-  align-items: start;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 48px 72px 20px;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.bj-participant__identity {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.bj-participant__name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bj-participant__score {
+  color: var(--bj-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  text-align: right;
+}
+
+.bj-participant__score.is-positive {
+  color: #8ce99a;
+}
+
+.bj-participant__score.is-negative {
+  color: #ffa8a8;
+}
+
+.bj-participant__ready {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  font-size: 11px;
+}
+
+.bj-participant__kick,
+.bj-participant__kick-spacer {
+  width: 20px;
+  height: 20px;
+}
+
+.bj-participant__kick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #ff8f8f;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bj-participant__kick:hover {
+  background: rgba(255, 107, 107, 0.16);
+  color: #ffffff;
+}
+
+.bj-participant__kick:focus-visible {
+  outline: 2px solid rgba(255, 169, 169, 0.8);
+  outline-offset: 1px;
+}
+
+.blackjack-table__ready-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid rgba(244, 224, 168, 0.14);
+}
+
+.blackjack-table__ready-label {
+  color: var(--bj-muted);
+  font-size: 11px;
 }
 
 /* ---------------------------------------------------------------------------------------------
