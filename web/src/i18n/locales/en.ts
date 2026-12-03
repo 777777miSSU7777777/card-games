@@ -67,10 +67,19 @@ export const en: Record<MessageKey, string> = {
   'rooms.join.open': 'Join',
   'rooms.cancel': 'Cancel',
 
+  'join.loading': 'Joining the room…',
+  'join.error.title': 'Could not join the room',
+
+  'routes.backHome': 'Go home',
+
   'room.back': 'Back',
+  'room.loading': 'Loading the room…',
+  'room.loadError.title': 'Could not open the room',
   'room.inviteCode.label': 'Invite code',
   'room.inviteCode.copy': 'Copy code',
   'room.inviteCode.copied': 'Copied',
+  'room.inviteLink.copy': 'Copy link',
+  'room.inviteLink.copied': 'Link copied',
   'room.members.title': 'Members',
   'room.member.you': 'you',
   'room.leave': 'Leave room',

@@ -65,10 +65,19 @@ export const ru = {
   'rooms.join.open': 'Присоединиться',
   'rooms.cancel': 'Отмена',
 
+  'join.loading': 'Присоединяемся к комнате…',
+  'join.error.title': 'Не удалось присоединиться',
+
+  'routes.backHome': 'На главную',
+
   'room.back': 'Назад',
+  'room.loading': 'Загрузка комнаты…',
+  'room.loadError.title': 'Не удалось открыть комнату',
   'room.inviteCode.label': 'Код приглашения',
   'room.inviteCode.copy': 'Копировать код',
   'room.inviteCode.copied': 'Скопировано',
+  'room.inviteLink.copy': 'Копировать ссылку',
+  'room.inviteLink.copied': 'Ссылка скопирована',
   'room.members.title': 'Участники',
   'room.member.you': 'вы',
   'room.leave': 'Покинуть комнату',

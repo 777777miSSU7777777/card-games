@@ -1,5 +1,6 @@
 import { Alert, Badge, Button, Code, Group, Modal, Paper, Stack, Text, Title } from '@mantine/core';
 import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type { RoomMember } from '../api/rooms-api.js';
 import { BlackjackTable } from '../blackjack/BlackjackTable.js';
 import { translateError } from '../i18n/i18n.js';
@@ -8,6 +9,7 @@ import { useAppDispatch, useAppSelector } from '../store.js';
 import { UiControls } from '../theme/ui-controls.js';
 import { formatInviteCode } from './invite-code.js';
 import { gameLabelKey, roleLabelKey } from './room-labels.js';
+import { HOME_ROUTE_PATH, joinPath } from './room-paths.js';
 import {
   clearRoomError,
   closeRoom,
@@ -32,17 +34,19 @@ interface ConfirmCopy {
 
 /**
  * Room screen: game, current role, members, invite code for the owner and role-dependent
- * actions. The room is selected by the rooms slice, so no router is involved.
+ * actions. The open room is selected by the URL (`/rooms/:id`); actions that end membership
+ * navigate back to the home route.
  */
 export function RoomScreen() {
   const dispatch = useAppDispatch();
+  const navigate = useNavigate();
   const { locale, t } = useTranslation();
   const room = useAppSelector((state) => state.rooms.selectedRoom);
   const currentUser = useAppSelector((state) => state.auth.user);
   const actionPending = useAppSelector((state) => state.rooms.actionPending);
   const roomError = useAppSelector((state) => state.rooms.roomError);
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'code' | 'link' | null>(null);
   const copyTimeout = useRef<number | null>(null);
 
   useEffect(() => {
@@ -86,24 +90,29 @@ export function RoomScreen() {
     };
   }
 
-  const handleCopy = async () => {
-    if (inviteCode === null) {
+  const handleCopy = async (target: 'code' | 'link') => {
+    if (inviteCode === null || room.inviteCode === null) {
       return;
     }
 
+    const value =
+      target === 'code'
+        ? inviteCode
+        : new URL(joinPath(room.inviteCode), window.location.origin).toString();
+
     try {
-      await navigator.clipboard.writeText(inviteCode);
+      await navigator.clipboard.writeText(value);
     } catch {
       // Clipboard access can be denied by the browser; there is nothing to show in that case.
       return;
     }
 
-    setCopied(true);
+    setCopied(target);
     if (copyTimeout.current !== null) {
       window.clearTimeout(copyTimeout.current);
     }
     copyTimeout.current = window.setTimeout(() => {
-      setCopied(false);
+      setCopied(null);
       copyTimeout.current = null;
     }, COPY_FEEDBACK_MS);
   };
@@ -128,12 +137,18 @@ export function RoomScreen() {
     }
 
     if (confirm.type === 'leave') {
-      void dispatch(leaveRoom(room.id));
+      const result = await dispatch(leaveRoom(room.id));
+      if (leaveRoom.fulfilled.match(result)) {
+        navigate(HOME_ROUTE_PATH, { replace: true });
+      }
       return;
     }
 
     if (confirm.type === 'delete') {
-      void dispatch(deleteRoom(room.id));
+      const result = await dispatch(deleteRoom(room.id));
+      if (deleteRoom.fulfilled.match(result)) {
+        navigate(HOME_ROUTE_PATH, { replace: true });
+      }
       return;
     }
 
@@ -149,7 +164,14 @@ export function RoomScreen() {
     <Paper component="section" aria-label={gameName} withBorder radius="lg" shadow="sm" p="xl">
       <Stack gap="lg">
         <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
-          <Button variant="subtle" onClick={() => dispatch(closeRoom())} disabled={pending}>
+          <Button
+            variant="subtle"
+            onClick={() => {
+              dispatch(closeRoom());
+              navigate(HOME_ROUTE_PATH);
+            }}
+            disabled={pending}
+          >
             {t('room.back')}
           </Button>
           <UiControls />
@@ -172,11 +194,19 @@ export function RoomScreen() {
                 <Code>{inviteCode}</Code>
                 <Button
                   size="xs"
-                  variant={copied ? 'light' : 'filled'}
-                  color={copied ? 'teal' : 'blue'}
-                  onClick={() => void handleCopy()}
+                  variant={copied === 'code' ? 'light' : 'filled'}
+                  color={copied === 'code' ? 'teal' : 'blue'}
+                  onClick={() => void handleCopy('code')}
                 >
-                  {copied ? t('room.inviteCode.copied') : t('room.inviteCode.copy')}
+                  {copied === 'code' ? t('room.inviteCode.copied') : t('room.inviteCode.copy')}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="light"
+                  color={copied === 'link' ? 'teal' : 'blue'}
+                  onClick={() => void handleCopy('link')}
+                >
+                  {copied === 'link' ? t('room.inviteLink.copied') : t('room.inviteLink.copy')}
                 </Button>
               </>
             ) : null}

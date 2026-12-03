@@ -17,19 +17,20 @@ import {
   UnstyledButton,
 } from '@mantine/core';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type { Game } from '../api/rooms-api.js';
 import { translateError } from '../i18n/i18n.js';
 import { useTranslation } from '../i18n/use-translation.js';
 import { useAppDispatch, useAppSelector } from '../store.js';
 import { JoinIcon, PlusIcon } from '../theme/icons.js';
 import { gameLabelKey, isGame, ROOM_GAMES, roleLabelKey } from './room-labels.js';
+import { roomPath } from './room-paths.js';
 import {
   clearCreateError,
   clearJoinError,
   createRoom,
   joinRoom,
   loadRooms,
-  openRoom,
 } from './rooms-slice.js';
 
 const INVITE_CODE_MAX_LENGTH = 32;
@@ -43,6 +44,7 @@ const INVITE_CODE_MAX_LENGTH = 32;
  */
 export function RoomsPanel() {
   const dispatch = useAppDispatch();
+  const navigate = useNavigate();
   const { locale, t } = useTranslation();
   const rooms = useAppSelector((state) => state.rooms.rooms);
   const listPending = useAppSelector((state) => state.rooms.listPending);
@@ -104,22 +106,28 @@ export function RoomsPanel() {
     }
   };
 
-  const handleCreate = (event: FormEvent<HTMLFormElement>) => {
+  const handleCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isBusy) {
       return;
     }
 
-    void dispatch(createRoom(game));
+    const result = await dispatch(createRoom(game));
+    if (createRoom.fulfilled.match(result)) {
+      navigate(roomPath(result.payload.id));
+    }
   };
 
-  const handleJoin = (event: FormEvent<HTMLFormElement>) => {
+  const handleJoin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isBusy || trimmedCode.length === 0) {
       return;
     }
 
-    void dispatch(joinRoom(trimmedCode));
+    const result = await dispatch(joinRoom(trimmedCode));
+    if (joinRoom.fulfilled.match(result)) {
+      navigate(roomPath(result.payload.id));
+    }
   };
 
   return (
@@ -189,7 +197,7 @@ export function RoomsPanel() {
               <UnstyledButton
                 key={room.id}
                 aria-label={t('rooms.open', { game: gameName })}
-                onClick={() => void dispatch(openRoom(room.id))}
+                onClick={() => navigate(roomPath(room.id))}
                 disabled={isBusy}
                 h="100%"
               >
@@ -221,7 +229,7 @@ export function RoomsPanel() {
         closeOnEscape={!isBusy}
         withCloseButton={!isBusy}
       >
-        <form onSubmit={handleCreate}>
+        <form onSubmit={(event) => void handleCreate(event)}>
           <Stack gap="md">
             {createError !== null ? (
               <Alert color="red" title={t('errors.title')}>
@@ -263,7 +271,7 @@ export function RoomsPanel() {
         closeOnEscape={!isBusy}
         withCloseButton={!isBusy}
       >
-        <form onSubmit={handleJoin}>
+        <form onSubmit={(event) => void handleJoin(event)}>
           <Stack gap="md">
             {joinError !== null ? (
               <Alert color="red" title={t('errors.title')}>
